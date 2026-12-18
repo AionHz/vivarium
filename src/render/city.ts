@@ -184,14 +184,38 @@ const TOWER: Record<string, [number, number, number]> = {   // height, colour, s
   'Brooklyn Bridge': [84, 0xb7a68a, 2], 'Manhattan Bridge': [103, 0x5e7f9e, 4], 'Williamsburg Bridge': [101, 0x9aa3a8, 4], 'George Washington Bridge': [184, 0x9aa3a8, 4],
 };
 
+// open water: wind ripples tilt the surface normal (so sun glints break up), tone drifts in broad patches; both fade
+// with screen size (fwidth), so far water stays calm instead of shimmering
+const ripple = (shader: T.WebGLProgramParametersWithUniforms) => {
+  shader.uniforms.wclock = wclock;
+  shader.vertexShader = 'varying vec2 vWater;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWater=(modelMatrix*vec4(transformed,1.)).xz;');
+  shader.fragmentShader = `uniform float wclock; varying vec2 vWater;
+    float wh(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+    float wn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+      return mix(mix(wh(i),wh(i+vec2(1,0)),f.x),mix(wh(i+vec2(0,1)),wh(i+vec2(1,1)),f.x),f.y); }
+  ` + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+    float wfw=fwidth(vWater.x);
+    diffuseColor.rgb*=.92+.14*wn(vWater*.004+wclock*.002);`)
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+    {
+      vec2 p=vWater*.35+vec2(wclock*.6,wclock*.25), e=vec2(.5,0.);
+      float k=(1.-smoothstep(.4,3.,wfw))*.35;
+      float h0=wn(p)+.5*wn(p*2.3-wclock*.4), hx=wn(p+e.xy)+.5*wn((p+e.xy)*2.3-wclock*.4), hz=wn(p+e.yx)+.5*wn((p+e.yx)*2.3-wclock*.4);
+      vec3 tilt=(viewMatrix*vec4((h0-hx)*k,0.,(h0-hz)*k,0.)).xyz;
+      normal=normalize(normal+tilt);
+    }`);
+};
+const wclock = { value: 0 };
+
 export function city(scene: T.Scene, w: WorldState, map: CityMap) {
-  const q = map.q, col = new T.Color(), tmp = new T.Color();
+  const q = map.q, col = new T.Color(), tmp = new T.Color(), hsl = { h: 0, s: 0, l: 0 };
   const cover = { value: 0 }, lights = { value: 0 }, clock = { value: 0 }, day = { value: 1 };
   const CHUNK = 900;
 
   // ---------------------------------------------------------------- water and land
   const water = new T.Mesh(new T.PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2).translate(0, -1.6, 0),
-    new T.MeshStandardMaterial({ color: 0x3f6577, roughness: .32, metalness: .05 }));
+    new T.MeshStandardMaterial({ color: 0x2f5062, roughness: .3, metalness: .05 }));
+  water.material.onBeforeCompile = ripple;
   scene.add(water);
 
   const land: Ring[][] = map.land.map(([, rings]) => rings.map(r => unpack(r, q)));
@@ -200,7 +224,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const [lat0, lon0] = map.origin, kx = 111320 * Math.cos(lat0 * Math.PI / 180);
   land.push([NEW_JERSEY.map(([la, lo]) => new T.Vector2((lo - lon0) * kx, -(la - lat0) * 111034))]);
   for (const rings of land) {
-    flat(ground, rings, 0, col.setHex(rings === land[land.length - 1] ? 0xaaab9e : 0xb2b0aa), 0);
+    flat(ground, rings, 0, col.setHex(rings === land[land.length - 1] ? 0xa3a69b : (map.land[land.indexOf(rings)]?.[0] ?? 1) === 1 ? 0xb2b0aa : 0xa6a8a0), 0);
     walls(edge, rings, -2.2, 0, col.setHex(0x8b8780), 7, 0);
   }
   const green = new Soup();
@@ -209,7 +233,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const pools = new Soup();
   const waters = map.water.map(([, rings]) => rings.map(r => unpack(r, q)));
   // rivers and the harbour share the open water's colour (no seam at the polygon edge); small inland ponds are lighter
-  for (const rings of waters) { const b = bbox(rings[0]); flat(pools, rings, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x3f6577 : 0x4d7486), 2); }
+  for (const rings of waters) { const b = bbox(rings[0]); flat(pools, rings, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x2f5062 : 0x4a6f80), 2); }
 
   // ground shader: snow cover on open ground, grass slightly greyer in winter
   const season = { value: new T.Color(1, 1, 1) };
@@ -237,7 +261,9 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   add(ground.geometry(), groundMaterial);
   add(edge.geometry(), new T.MeshLambertMaterial({ vertexColors: true }));
   add(green.geometry(), groundMaterial);
-  add(pools.geometry(), new T.MeshStandardMaterial({ vertexColors: true, roughness: .25, metalness: .05 }));
+  const poolMaterial = new T.MeshStandardMaterial({ vertexColors: true, roughness: .3, metalness: .05 });
+  poolMaterial.onBeforeCompile = ripple;
+  add(pools.geometry(), poolMaterial);
 
   // ---------------------------------------------------------------- streets and bridges
   const landBoxes = land.map(r => bbox(r[0]));
@@ -296,8 +322,9 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         const e0 = k === 0 ? Math.min(half, 6) : 0, e1 = k === parts - 1 ? Math.min(half, 6) : 0;
         const x0 = p0.x - dx * e0, z0 = p0.y - dz * e0, x1 = p1.x + dx * e1, z1 = p1.y + dz * e1;
         const y0 = base + heightAt(r, p0, along + L * t0, length), y1 = base + heightAt(r, p1, along + L * t1, length);
-        const v = [s.vert(x0 + nx, y0, z0 + nz, 0, 1, 0, col), s.vert(x0 - nx, y0, z0 - nz, 0, 1, 0, col),
-          s.vert(x1 - nx, y1, z1 - nz, 0, 1, 0, col), s.vert(x1 + nx, y1, z1 + nz, 0, 1, 0, col)];
+        const u0 = along + L * t0 - e0, u1 = along + L * t1 + e1;
+        const v = [s.vert(x0 + nx, y0, z0 + nz, 0, 1, 0, col, u0, 1, half), s.vert(x0 - nx, y0, z0 - nz, 0, 1, 0, col, u0, -1, half),
+          s.vert(x1 - nx, y1, z1 - nz, 0, 1, 0, col, u1, -1, half), s.vert(x1 + nx, y1, z1 + nz, 0, 1, 0, col, u1, 1, half)];
         // y of (v1-v0)×(v2-v0) decides which winding faces up
         const ay = (-2 * nz) * (x1 - nx - x0 - nx) - (-2 * nx) * (z1 - nz - z0 - nz);
         if (ay >= 0) s.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else s.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
@@ -315,11 +342,12 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     }
   }
   const roadMaterial = new T.MeshLambertMaterial({ vertexColors: true, emissive: 0xffb15e, emissiveIntensity: 0 });
+  const lamps = { value: 0 };
   roadMaterial.onBeforeCompile = shader => {
-    shader.uniforms.cover = cover;
-    shader.vertexShader = 'varying vec2 vRoad;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad=(modelMatrix*vec4(transformed,1.)).xz;');
+    shader.uniforms.cover = cover; shader.uniforms.lamps = lamps;
+    shader.vertexShader = 'attribute vec3 facade; varying vec2 vRoad; varying vec3 vLane;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad=(modelMatrix*vec4(transformed,1.)).xz; vLane=facade;');
     // worn asphalt: broad patches of older, paler paving, darker fresh repairs (utility cuts), and fine aggregate grain
-    shader.fragmentShader = `uniform float cover; varying vec2 vRoad;
+    shader.fragmentShader = `uniform float cover, lamps; varying vec2 vRoad; varying vec3 vLane;
       float rh(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
       float rn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
         return mix(mix(rh(i),rh(i+vec2(1,0)),f.x),mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x),f.y); }
@@ -330,7 +358,15 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       float grain=(rn(vRoad*2.3)-.5)*(1.-smoothstep(.15,.6,fw));
       diffuseColor.rgb*=.9+.16*wear+.08*grain;
       diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*.72,repair*.8);
-      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.88,.9,.93),cover*.55);`);
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.88,.9,.93),cover*.55);`).replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      // street lamps: NYC cobra-head poles stand at the curb about every 30 m, staggered side to side; each throws a
+      // warm sodium/LED pool onto the roadway (vLane: metres along, side −1..1, half width)
+      if(lamps>0. && vLane.z>0.) {
+        float side=vLane.y>0. ? 0. : 15.;
+        float dl=mod(vLane.x+side,30.)-15., dc=(1.-abs(vLane.y))*vLane.z;
+        float pool=exp(-(dl*dl+dc*dc*1.4)/26.);
+        totalEmissiveRadiance+=vec3(1.,.72,.42)*pool*lamps;
+      }`);
   };
   add(street.geometry(), roadMaterial);
   add(decks.geometry(), roadMaterial, true);
@@ -583,7 +619,10 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     if (b[1] > -200 && b[0] < 130 && b[3] > -230 && b[2] < 290 && top > 12) screens(rings[0], base, top, k);
     const palette = WALL[style] ?? WALL[0];
     col.setHex(palette[Math.floor(seed * palette.length)]);
-    if (colour >= 0) col.lerp(tmp.setHex(colour), .65);
+    if (colour >= 0) {
+      col.lerp(tmp.setHex(colour), .65).getHSL(hsl);
+      if (hsl.s > .22) col.setHSL(hsl.h, .22, hsl.l);
+    }
     col.offsetHSL(0, 0, (hash(k * 7 + 3) - .5) * .06);
     const s = chunkOf((b[0] + b[1]) / 2, (b[2] + b[3]) / 2);
     const [shape, rise, bearing] = roof || [0, 0, -1];
@@ -600,7 +639,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     if (eave - base > .3) walls(s, rings, base, para ? top + para : slope, col, style, seed, false, party);
     if (para) walls(s, rings, top, top + para, tmp.copy(col).multiplyScalar(.82), 7, 0, true);
     // tall spires and crowns (One WTC's mast, the Empire State's) keep the facade's colour, a touch lighter; low roofs are tar or slate
-    if (roofColour >= 0) col.setHex(roofColour);
+    if (roofColour >= 0) { col.setHex(roofColour).getHSL(hsl); if (hsl.s > .22) col.setHSL(hsl.h, .22, hsl.l); }
     else if (shape && rise > 12) col.offsetHSL(0, -.05, .08);
     else col.setHex(style === 1 ? 0x8c9096 : ROOF[Math.floor(hash(k * 13 + 5) * ROOF.length)]);
     if (shape === 1 || shape === 2) crown(s, rings[0], Math.max(base, eave), top, shape, col);
@@ -700,6 +739,21 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
           float aw=step(ah,.5)*smoothstep(3.5-ay,3.5+ay,vY)*(1.-smoothstep(4.3-ay,4.3+ay,vY))*dX;
           vec3 ac=ah<.13 ? vec3(.1,.3,.22) : ah<.25 ? vec3(.5,.13,.13) : ah<.37 ? vec3(.1,.2,.34) : vec3(.09,.09,.1);
           diffuseColor.rgb=mix(diffuseColor.rgb,ac,aw); pane*=1.-aw;
+        }
+        // tenement fire escapes: black iron balconies at each floor with ladders zig-zagging between them, over two bays
+        // in the middle of some street fronts (the 1867 Tenement House Act made them standard on walk-ups)
+        if(style<.5 && vY>4.9 && dTop>1.4 && dX>0.) {
+          float gx=floor(cell.x/5.), lx=cell.x-gx*5.;
+          float fe=step(cityHash(vec3(gx,5.,fseed*917.)),.45)*step(1.4,lx)*step(lx,3.6);
+          float s=(lx-1.4)/2.2, fy=fract(cell.y);
+          float plat=1.-smoothstep(.07-aa.y,.07+aa.y,fy);
+          float rail=smoothstep(.3-aa.y,.3+aa.y,fy)*(1.-smoothstep(.34-aa.y,.34+aa.y,fy));
+          float post=1.-smoothstep(.04-aa.x,.04+aa.x,abs(fract(lx*2.)-.5)-.44);
+          float zz=mod(floor(cell.y),2.)<.5 ? s : 1.-s;
+          float lad=1.-smoothstep(.05,.05+2.*max(aa.x,aa.y),abs(fy-zz));
+          float iron=fe*max(max(plat,rail),max(lad,post*step(fy,.34)))*dX;
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.12,.125,.135),iron*.92); pane*=1.-iron*.7;
+          diffuseColor.rgb*=1.-fe*.12*dX*(1.-smoothstep(.07,.2,fy));   // the platform's shadow on the brick
         }
         // far away, groups of floors differ a little in tone, so towers keep some grain when single floors are sub-pixel
         float grp=cityHash(vec3(floor(cell.y/3.),11.,fseed*917.));
@@ -890,7 +944,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     sync() { /* the real map is static; sim places sit in buildings that are already drawn */ },
     residents() { /* room lights follow the time of day (see update) */ },
     mood(_: boolean) { /* the mood lens needs per-place buildings; not drawn on real maps yet */ },
-    weather(_weather: Weather, dt: number) { clock.value = (clock.value + dt) % 1e4; },
+    weather(_weather: Weather, dt: number) { clock.value = (clock.value + dt) % 1e4; wclock.value = clock.value; },
     update(depth: number, power: number, _near: boolean, t: number) {
       cover.value = (1 - Math.exp(-depth / 3.8)) * .8;
       // share of rooms lit: most in the evening, few after midnight, some before dawn
@@ -898,7 +952,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const share = h >= 17 ? .85 : h < 1 ? .6 : h < 5 ? .22 : h < 8 ? .55 : .5;
       lights.value = power * share; day.value = 1 - power;
       buildingMaterial.emissiveIntensity = 1.5;
-      roadMaterial.emissiveIntensity = power * .025;
+      roadMaterial.emissiveIntensity = power * .025; lamps.value = power * .7;
       const f = foliage(t);
       season.value.setRGB(1, 1, 1).lerp(tmp.setRGB(.86, .84, .72), 1 - f.lawn);
       crownMaterial.color.copy(summer).lerp(fall, f.autumn).lerp(bare, 1 - f.leaves);
