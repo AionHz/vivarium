@@ -30,12 +30,17 @@ function nearestPerson(x: number, z: number, r: number): Person | null {
 }
 const visibleOutside = (p: Person) => p.mode === 'travel' && !p.driving;
 
+/** Land animals stay on their own bank: a target in the river, or across it, is pulled back to this side. */
+function keepBank(w: WorldState, a: Animal) {
+  const rv = w.river, half = rv.w / 2 + 4;
+  if (a.tz <= rv.z0 || a.tz >= rv.z1) return;
+  if (Math.abs(a.tx - rv.x) < half || (a.x - rv.x) * (a.tx - rv.x) < 0) a.tx = rv.x + (a.x < rv.x ? -half : half);
+}
+
 function wander(w: WorldState, a: Animal, radius: number) {
   const ang = range(w.ambientRng, 0, Math.PI * 2), r = Math.sqrt(range(w.ambientRng, 0, 1)) * radius;
   a.tx = a.home.x + Math.cos(ang) * r; a.tz = a.home.z + Math.sin(ang) * r;
-  // land animals stay out of the river: keep the target on the animal's own bank
-  const rv = w.river, half = rv.w / 2 + 4;
-  if (a.kind !== 'bird' && Math.abs(a.tx - rv.x) < half && a.tz > rv.z0 && a.tz < rv.z1) a.tx = rv.x + (a.x < rv.x ? -half : half);
+  if (a.kind !== 'bird') keepBank(w, a);
   a.state = 'move';
 }
 
@@ -62,8 +67,7 @@ export function animalsTick(w: WorldState) {
       if (p) {
         const dx = a.x - p.x, dz = a.z - p.z, d = Math.hypot(dx, dz) || 1;
         a.tx = a.x + (dx / d) * fr * 1.8; a.tz = a.z + (dz / d) * fr * 1.8; a.state = 'flee';
-        const rv = w.river, half = rv.w / 2 + 4;
-        if (a.kind !== 'bird' && Math.abs(a.tx - rv.x) < half && a.tz > rv.z0 && a.tz < rv.z1) a.tx = rv.x + (a.x < rv.x ? -half : half);
+        if (a.kind !== 'bird') keepBank(w, a);
       }
     }
     if (a.state === 'flee') { moveTo(a, base * 1.8); continue; }
@@ -96,8 +100,7 @@ export function animalsTick(w: WorldState) {
           if (twilight) { const f = w.fields; a.tx = (a.tx + f.x) / 2; a.tz = (a.tz + f.z + f.d / 2) / 2; }
           const wd = w.woods; // stay in the woods (its town-side edge at dusk)
           a.tx = Math.max(wd.x - wd.w / 2, Math.min(wd.x + wd.w / 2, a.tx)); a.tz = Math.max(wd.z - wd.d / 2, Math.min(wd.z + wd.d / 2, a.tz));
-          const rv = w.river, half = rv.w / 2 + 4;
-          if (Math.abs(a.tx - rv.x) < half && a.tz > rv.z0 && a.tz < rv.z1) a.tx = rv.x + (a.x < rv.x ? -half : half);
+          keepBank(w, a);
         }
         moveTo(a, base * 0.2);
         break;

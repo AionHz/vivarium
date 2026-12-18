@@ -6,7 +6,7 @@ import { fmtDate, fmtTime } from '../sim/calendar.ts';
 import { personThought } from '../sim/world.ts';
 import { HIST_EVERY, personHistory } from '../sim/insight.ts';
 import { closest, romantic } from '../render/actors.ts';
-import { activityIcon, button, escape, moodIcon, svg, venueIcon, type Icon } from './icons.ts';
+import { activityIcon, button, escape, moodIcon, personActivity, svg, venueIcon, type Icon } from './icons.ts';
 
 const PARTS: Record<string, [Icon, string]> = {
   temperament: ['temper', 'Temperament'], needs: ['gauge', 'Needs'], lowNeed: ['alert', 'Unmet need'], memories: ['memory', 'Memories'],
@@ -137,9 +137,13 @@ export function personPanel(root: HTMLElement) {
   function update(w: WorldState, p: Person, follow: boolean) {
     if (!els) return;
     const job = p.job, work = job ? venueIcon(w.places[job.placeId].kind) : svg(p.school ? 'school' : 'home');
+    const activity=personActivity(w,p);
+    const thought=personThought(w,p).replace(/\s+(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u,'');
+    const followLabel=follow ? 'Stop following · F' : 'Follow · F';
     set(els.id, `<header><strong>${escape(p.first + ' ' + p.last)}</strong><small>${p.age}</small>
-      <button data-action="follow" aria-label="Follow" aria-pressed="${follow}" title="Follow">${svg('follow')}</button>${button('close', 'close', 'Close inspector')}</header>
-      <div class="thought"><span title="Mood">${moodIcon(p.mood)}</span><span title="${p.activity}">${activityIcon(p.activity)}</span>${escape(personThought(w,p).replace(/\s+(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u,''))}</div>
+      <button data-action="follow" aria-label="${followLabel}" aria-pressed="${follow}" title="${followLabel}">${svg('follow')}</button>${button('close', 'close', 'Close inspector')}</header>
+      <div class="current-activity">${activityIcon(p.activity)}<strong>${escape(activity)}</strong></div>
+      ${thought && thought.toLowerCase()!==activity.toLowerCase() ? `<div class="thought">${moodIcon(p.mood)}${escape(thought)}</div>` : ''}
       <div class="stats"><span title="${escape(job?.role ?? (p.school ? 'Student' : 'No job'))}">${work} ${escape(job?.role ?? (p.school ? 'Student' : '—'))}</span><b>$${Math.round(p.money).toLocaleString('en-US')}</b></div>`);
     why(w, p);
     life(w, p);

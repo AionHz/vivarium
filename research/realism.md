@@ -71,6 +71,24 @@ The scenario script reports paired differences across seeds with two-sided Stude
 - Shopping peak days, Christmas church attendance, and holiday travel share: highly dependent on year, definition, and region; robust current numeric anchors not verified here.
 - Seasonal affective disorder: estimates vary by latitude and diagnostic definition; no single US prevalence number used here (unverified).
 
+- **Extended family (v4).** About half of older households (all 55+) get one to three grown children elsewhere in town, plus their spouses (in-laws) and the grandchildren. The grown children of one set of parents are siblings to each other. Compton & Pollak (2015, *Journal of Urban Economics*) report that the median US adult lives about 18 miles from their mother. That figure is from memory and not re-checked here. The in-town share is a programmed estimate (unverified). Result: 164 of 301 people aged 70+ who live alone have family in town.
+- **Christmas Day (v4).** From 11:00 to 15:00, grown children and grandchildren head to their parents' or grandparents' home if those relatives are in and well. People at home re-decide every 30 minutes so a lazy morning doesn't hide the trip. At 14:30 the feed reports how many families gathered and how many older people living alone have no one round. These are programmed estimates, not survey values.
+- **Daily-rhythm fixes (v4):**
+  - Evening home time is checked against bedtime.
+  - Someone running on empty eats outside mealtimes.
+  - Visits end at closing time, including after a slow trip.
+  - Date start times are spread from 18:30 to 20:00.
+  - Quits are handed in at 7 am.
+  - Daytime naps end in time for a shift.
+  - Invitations fit around the friend's next commitment.
+  - A guest leaves when every host has gone out or to bed.
+  - A parent out while young children are home alone heads home.
+  - Children ride in the car with a driving parent.
+  - Street chats skip people walking together and people who talked in the last 2 hours.
+  - Venue rotas stagger days off, and restaurants, cafés and gyms are staffed for all opening hours.
+  - School-age children go to holiday day camp at their own school.
+  - Pets stay in back gardens, and deer don't cross the river.
+
 ## 9. Animals
 
 - US households with dogs/cats: current AVMA/APPA estimates differ by survey method and year; percentages not verified for this file (unverified).

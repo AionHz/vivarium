@@ -110,12 +110,13 @@ function walkingMaterial() {
 interface Pose extends Vec2 {
   fromX:number; fromZ:number; visible:boolean; driving:boolean; drawn:boolean;
   fromPlace:number; rider:boolean; path?:number[]; start:number; end:number; heading:number;
+  carPath?:number[]; laneStart:number; laneEnd:number; markerY:number;
 }
 function capture(list:Vec2[], poses:Pose[]) {
   for (let i=0;i<list.length;i++) {
     const p=list[i];
     const pos=poses[i] ??= {x:p.x,z:p.z,fromX:0,fromZ:0,visible:false,driving:false,drawn:false,
-      fromPlace:-1,rider:false,start:0,end:0,heading:0};
+      fromPlace:-1,rider:false,start:0,end:0,heading:0,laneStart:0,laneEnd:0,markerY:0};
     pos.fromX=p.x; pos.fromZ=p.z;
   }
 }
@@ -130,21 +131,35 @@ function walkBetween(pos:Pose, fromX:number, fromZ:number, toX:number, toZ:numbe
   pos.heading=Math.atan2(dx,dz);
 }
 
-// A driver can traverse several blocks in a single simulation minute. Interpolate
-// by distance along the previous route, including the final leg before arrival.
-function travel(pos:Pose,p:Person,alpha:number) {
-  const path=pos.path;
+// Follow the polyline through corners even when a car covers several blocks per tick.
+function travel(pos:Pose,p:Person,alpha:number,driving:boolean) {
+  const path=p.mode==='travel' ? p.path : pos.path;
   pos.heading=p.heading;
-  if (!path || path.length<4 || alpha>=1 || (p.mode==='travel' && p.path!==path)) {
+  if (!path || path.length<4) {
     move(pos,p,alpha); return;
   }
+  const start=path===pos.path ? pos.start : 0;
   const end=p.mode==='travel' ? p.pathPos : pos.end;
-  let remaining=pos.start+(end-pos.start)*alpha;
+  let remaining=start+(end-start)*alpha;
+  if (driving && path.length>=6) {
+    if (pos.carPath!==path) {
+      const n=path.length, length=p.mode==='travel' ? p.pathLen : pos.end;
+      pos.carPath=path;
+      // The route also includes footway links from each address to the road.
+      // A car joins or leaves the scene in the lane, while its driver uses the address.
+      pos.laneStart=pos.fromPlace>=0 ? Math.hypot(path[2]-path[0],path[3]-path[1]) : 0;
+      pos.laneEnd=Math.max(pos.laneStart,length-Math.hypot(path[n-2]-path[n-4],path[n-1]-path[n-3]));
+    }
+    const a=T.MathUtils.clamp(start,pos.laneStart,pos.laneEnd);
+    const b=T.MathUtils.clamp(end,pos.laneStart,pos.laneEnd);
+    remaining=a+(b-a)*alpha;
+  }
   for (let i=0;i+3<path.length;i+=2) {
     const x=path[i],z=path[i+1], dx=path[i+2]-x,dz=path[i+3]-z;
     const len=Math.sqrt(dx*dx+dz*dz);
-    if (len>0 && remaining<=len) {
-      pos.x=x+dx*remaining/len; pos.z=z+dz*remaining/len;
+    if (len>0 && (remaining<len || i+4===path.length)) {
+      const fraction=Math.min(1,remaining/len);
+      pos.x=x+dx*fraction; pos.z=z+dz*fraction;
       pos.heading=Math.atan2(dx,dz);
       return;
     }
@@ -172,6 +187,10 @@ export function actors(scene:T.Scene,w:WorldState) {
   const ring=new T.Mesh(rings[0],
     new T.MeshBasicMaterial({color:0x70ffd1,depthTest:false,transparent:true}));
   ring.renderOrder=5;
+  const corners=new T.LineSegments(new T.BufferGeometry(),new T.LineBasicMaterial({color:0x70ffd1}));
+  const cornerPositions=new Float32Array(48);
+  corners.geometry.setAttribute('position',new T.BufferAttribute(cornerPositions,3));
+  corners.frustumCulled=false;
   const segments=16;
   const links=Array.from({length:5},()=>{
     const points=new Float32Array(segments*6);
@@ -184,7 +203,7 @@ export function actors(scene:T.Scene,w:WorldState) {
   });
   const affection=new T.Color(), affectionLow=new T.Color(0xe84f60), affectionHigh=new T.Color(0x2cdeb0);
   const romanceLow=new T.Color(0xa45adc), romanceHigh=new T.Color(0xff86b9);
-  scene.add(ring);
+  scene.add(ring,corners);
   const dots=new T.BufferGeometry();
   const dotMat=new T.ShaderMaterial({
     transparent:true,depthWrite:false,vertexColors:true,uniforms:{size:{value:8},opacity:{value:1}},
@@ -228,7 +247,8 @@ export function actors(scene:T.Scene,w:WorldState) {
   // the follow camera at their building until they reappear on the street.
   function anchor(id:number) {
     const pose=poses[id], p=w.people[id];
-    if (pose.rider && poses[p.caregiver]) return poses[p.caregiver];
+    const carrier=p.caregiver>=0 ? p.caregiver : p.escort ?? -1;
+    if (pose.rider && poses[carrier]) return poses[carrier];
     return !pose.drawn && p.mode==='at' && !isVisible(w,p) ? w.places[p.placeId] : pose;
   }
   function animate(pos:Pose,p:Person,driving:boolean,alpha:number) {
@@ -239,18 +259,18 @@ export function actors(scene:T.Scene,w:WorldState) {
     } else if (!driving && p.mode==='at' && pos.path?.length && pos.visible) {
       // Finish the sidewalk route, then cover the last stretch to the actual doorway.
       const sidewalkShare=.76;
-      if (alpha<sidewalkShare) travel(pos,p,alpha/sidewalkShare);
+      if (alpha<sidewalkShare) travel(pos,p,alpha/sidewalkShare,false);
       else {
         const place=w.places[p.placeId], end=place.outdoor ? p : buildingEntrance(place);
         const n=pos.path.length;
         walkBetween(pos,pos.path[n-2],pos.path[n-1],end.x,end.z,(alpha-sidewalkShare)/(1-sidewalkShare));
       }
-    } else travel(pos,p,alpha);
+    } else travel(pos,p,alpha,driving);
   }
   return {
     beforeStep, anchor,
     headlights(power:number) { darkness=power; carPaint.emissiveIntensity=power*2.4; },
-    draw(alpha:number, mpp:number, dpr:number, mode:Mode, topicId:number, selected:Selection, center:Vec2, radius:number) {
+    draw(alpha:number, mpp:number, dpr:number, mode:Mode, topicId:number, selected:Selection, following:boolean, center:Vec2, radius:number) {
       if (poses.length<w.people.length || animals.length<w.animals.length) beforeStep();
       if (!dots.attributes.position || dots.attributes.position.count<w.people.length) {
         dots.dispose();
@@ -263,19 +283,21 @@ export function actors(scene:T.Scene,w:WorldState) {
       }
       let count=0, lit=0;
       const topic=w.topics[topicId];
-      const markerFade=T.MathUtils.smoothstep(mpp,.20,.75);
+      const markerScale=T.MathUtils.smoothstep(mpp,.16,.80);
+      const markerFade=T.MathUtils.lerp(mode==='activity' ? .72 : .98,1,markerScale);
       const lampPower=darkness*T.MathUtils.smoothstep(mpp,.18,.95);
       body.mesh.count=head.mesh.count=cars.mesh.count=contact.mesh.count=0;
       for (let i=0;i<w.people.length;i++) {
         const p=w.people[i], pos=poses[i];
+        pos.markerY=0;
         pos.drawn=isVisible(w,p) || (pos.visible && alpha<1 && p.alive);
-        const driving=(p.mode==='travel' && p.driving) || (pos.driving && alpha<1);
-        pos.rider=pos.drawn && driving && p.caregiver>=0;
+        const driving=p.mode==='travel' ? p.driving : pos.driving && alpha<1;
+        pos.rider=pos.drawn && driving && (p.caregiver>=0 || (p.escort!==undefined && p.age<12)); // toddlers and escorted children ride in the parent's car
         if (!pos.drawn || pos.rider) continue;
         animate(pos,p,driving,alpha);
         if (Math.abs(pos.x-center.x)>radius || Math.abs(pos.z-center.z)>radius) continue;
         if (driving) {
-          if (mpp<=2.4) cars.put(pos.x,.12,pos.z,pos.heading,1,carColor(p.id));
+          if (mpp<=2.4) cars.put(pos.x,.09,pos.z,pos.heading,1,carColor(p.id));
           if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,2.65,undefined,5.25);
           if (lampPower>.04) for (const end of [1,-1]) {
             const lamp=end===1 ? whiteLamp : redLamp;
@@ -293,12 +315,13 @@ export function actors(scene:T.Scene,w:WorldState) {
           head.put(pos.x,.12,pos.z,pos.heading,size,p.skin,size,gait);
           if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,size*1.23);
         }
-        if (markerFade<.01) continue;
         if (mode==='mood') moodColor(color,p.mood);
         else if (mode==='group') color.setHex(p.group ? w.groups[p.group]?.color ?? 0xb6bcc1 : 0xb6bcc1);
         else if (mode==='topic') color.setHex(topic?.adopted[i] ? 0x30ffac : topic?.aware[i] ? 0xffb750 : 0x95a2b0);
         else color.setHex(ACTIVITY_COLOR[p.activity]);
-        dots.attributes.position.setXYZ(count,pos.x,2.45 + mpp*4,pos.z);
+        const headHeight=driving || p.age>=13 ? 1.85 : p.age<5 ? 1.15 : 1.51;
+        pos.markerY=headHeight + Math.min(4,mpp*2.6);
+        dots.attributes.position.setXYZ(count,pos.x,pos.markerY,pos.z);
         dots.attributes.color.setXYZ(count,color.r,color.g,color.b);
         count++;
       }
@@ -306,7 +329,8 @@ export function actors(scene:T.Scene,w:WorldState) {
       dots.setDrawRange(0,count);
       markers.visible=count>0;
       if (count) uploadPoints(dots,count);
-      dotMat.uniforms.size.value=dpr*T.MathUtils.lerp(10,5.5,T.MathUtils.smoothstep(mpp,.65,1.75));
+      const markerSize=T.MathUtils.lerp(6.5,8.5,markerScale);
+      dotMat.uniforms.size.value=dpr*T.MathUtils.lerp(markerSize,5.8,T.MathUtils.smoothstep(mpp,.9,2.1));
       dotMat.uniforms.opacity.value=markerFade;
       lamps.setDrawRange(0,lit);
       lampPoints.visible=lit>0;
@@ -324,17 +348,32 @@ export function actors(scene:T.Scene,w:WorldState) {
         batch.put(pos.x,a.kind==='bird' ? 11+3*Math.sin(i+w.t*.1+alpha*.1) : .12,pos.z,a.heading,1);
       }
       for (const batch of wildlife.values()) batch.flush();
-      ring.visible=!!selected;
+      ring.visible=corners.visible=false;
       for (const {arc} of links) arc.visible=false;
       if (!selected) return;
       const person=selected.kind==='person';
       const target=person ? anchor(selected.id) : w.places[selected.id];
-      ring.position.set(target.x,.22,target.z);
-      const size='w' in target ? Math.max(mpp*12,Math.hypot(target.w,target.d)/2) : Math.max(mpp*10,2);
-      const pixels=size/mpp;
-      ring.geometry=rings[pixels>90 ? 2 : pixels>30 ? 1 : 0];
-      ring.scale.setScalar(size);
-      if (!person) return;
+      if ('w' in target) {
+        const x=target.w/2+Math.max(1,mpp*2), z=target.d/2+Math.max(1,mpp*2);
+        const edge=Math.min(x,z)*.48;
+        let n=0;
+        for (const sx of [-1,1]) for (const sz of [-1,1]) {
+          cornerPositions.set([sx*x,.25,sz*(z-edge),sx*x,.25,sz*z,
+            sx*x,.25,sz*z,sx*(x-edge),.25,sz*z],n);
+          n+=12;
+        }
+        corners.geometry.attributes.position.needsUpdate=true;
+        corners.position.set(target.x,0,target.z);
+        corners.rotation.y=target.rot;
+        corners.visible=true;
+      } else {
+        ring.visible=true;
+        ring.position.set(target.x,.22,target.z);
+        const size=Math.max(mpp*10,2), pixels=size/mpp;
+        ring.geometry=rings[pixels>90 ? 2 : pixels>30 ? 1 : 0];
+        ring.scale.setScalar(size);
+      }
+      if (!person || (following && mode!=='group')) return;
       if (lastId!==selected.id || lastTick!==w.t) {
         friends=closest(w.people[selected.id],.25); lastId=selected.id; lastTick=w.t;
       }
@@ -356,15 +395,13 @@ export function actors(scene:T.Scene,w:WorldState) {
         arc.visible=true;
       }
     },
-    pick(camera:T.Camera, x:number, y:number, mpp:number, ray:T.Ray, occlusion:number) {
-      let distance=11, id=-1;
+    pick(camera:T.Camera, x:number, y:number, ray:T.Ray, occlusion:number, radius:number) {
+      let distance=radius, id=-1;
       for (let i=0;i<poses.length;i++) {
         const p=poses[i];
         if (!p.drawn || p.rider) continue;
-        const personHeight=1;
-        const markerHeight=2.45+mpp*4;
-        for (let j=0;j<(mpp>.24 ? 2 : 1);j++) {
-          screen.set(p.x,j===0 ? personHeight : markerHeight,p.z);
+        for (let j=0;j<(p.markerY ? 2 : 1);j++) {
+          screen.set(p.x,j===0 ? 1 : p.markerY,p.z);
           const depth=screen.sub(ray.origin).dot(ray.direction);
           if (depth>occlusion) continue;
           screen.add(ray.origin).project(camera);

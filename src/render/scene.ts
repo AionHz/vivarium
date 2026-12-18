@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { activityIcon, escape } from '../ui/icons.ts';
+import { activityIcon, activityLabel, escape, personActivity, venueIcon } from '../ui/icons.ts';
 import { sun } from '../sim/calendar.ts';
+import { personThought } from '../sim/world.ts';
 import type { WorldState, Vec2 } from '../sim/types.ts';
 import { actors, type Mode, type Selection } from './actors.ts';
 import { town } from './town.ts';
@@ -58,13 +59,13 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     const darkness=1-T.MathUtils.smoothstep(s.elev,-5,4.5);
     crowd.headlights(darkness);
     lights=w.outage ? 0 : darkness;
-    sky.setHex(0x182642).lerp(blue,day).lerp(peach,dusk*.48);
+    sky.setHex(0x29364f).lerp(blue,day).lerp(peach,dusk*.48);
     haze.color.copy(sky);
     key.color.copy(moon).lerp(noon,day).lerp(warm,dusk*.82);
-    key.intensity=(.30+2.08*day+dusk*.66)*(1-cloud*.55);
-    hemi.color.setHex(0x8fa8e1).lerp(ambient,day);
-    hemi.groundColor.setHex(0x607298).lerp(groundDay,day);
-    hemi.intensity=.53+day*(1.04+cloud*.38);
+    key.intensity=(.11+2.27*day+dusk*.58)*(1-cloud*.55);
+    hemi.color.setHex(0xa7bbdf).lerp(ambient,day);
+    hemi.groundColor.setHex(0x8592a8).lerp(groundDay,day);
+    hemi.intensity=.83+day*(.74+cloud*.38);
     direction.set(Math.sin(s.az),Math.max(.24,Math.tan(s.elev*Math.PI/180)),Math.cos(s.az)).multiplyScalar(span*1.05);
   }
   function shadow() {
@@ -84,11 +85,11 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   const offset=new T.Vector3(), ray=new T.Raycaster(), pointer=new T.Vector2();
   let width=0,height=0,fit=1,portrait=false;
   const phone=matchMedia('(max-width: 760px)');
-  // The phone inspector covers the lower part of the map. Keep the focus point
-  // in the visible strip between the header and the inspector, including follow.
   function frameSelection() {
     for (const lens of [camera,input]) {
-      if (phone.matches && state.selected) lens.setViewOffset(width,height,0,height*.19,width,height);
+      // Place the subject in the exposed map beside or above the inspector.
+      if (state.selected) lens.setViewOffset(width,height,phone.matches ? 0 : Math.min(width*.12,142),
+        phone.matches ? height*.19 : 0,width,height);
       else if (lens.view?.enabled) lens.clearViewOffset();
     }
   }
@@ -144,12 +145,11 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   resize(); overview(true); window.addEventListener('resize',resize);
   const tip=document.createElement('div');
   tip.className='glass tooltip'; tip.hidden=true; root.append(tip);
-  function hit(x:number,y:number):Selection {
+  function hit(x:number,y:number,touch=false):Selection {
     pointer.set(x/width*2-1,1-y/height*2);
     ray.setFromCamera(pointer,camera);
     const hit=landscape.pick(ray.ray);
-    const id=crowd.pick(camera,pointer.x,pointer.y,1/camera.zoom,ray.ray,
-      hit && !hit.place.outdoor ? hit.distance : Infinity);
+    const id=crowd.pick(camera,pointer.x,pointer.y,ray.ray,hit && !hit.place.outdoor ? hit.distance : Infinity,touch ? 16 : 11);
     if (id!==-1) return {kind:'person',id};
     return hit ? {kind:'place',id:hit.place.id} : null;
   }
@@ -159,17 +159,26 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   canvas.addEventListener('wheel',hideTip,{passive:true});
   canvas.addEventListener('pointermove',e=>{
     hideTip();
+    if (e.buttons && Math.hypot(startX-e.clientX,startY-e.clientY)>5) state.follow=false;
     if (e.buttons || e.pointerType!=='mouse') return;
     hoverTimer=window.setTimeout(()=>{
       const s=hit(e.clientX,e.clientY);
       if (!s) return;
       if (s.kind==='person') {
         const p=w.people[s.id];
-        tip.innerHTML=activityIcon(p.activity)+escape(p.first+' '+p.last);
-      } else tip.textContent=w.places[s.id].name;
+        const activity=personActivity(w,p), thought=personThought(w,p);
+        const detail=thought.toLowerCase()===activityLabel(p.activity).toLowerCase() ? '' : thought;
+        tip.innerHTML=activityIcon(p.activity)+`<div><strong>${escape(p.first+' '+p.last)}</strong>
+          <span>${escape(activity)}</span>${detail ? `<small>${escape(detail)}</small>` : ''}</div>`;
+      } else {
+        const place=w.places[s.id];
+        let present=0;
+        for (const p of w.people) if (p.alive && p.mode==='at' && p.placeId===s.id) present++;
+        tip.innerHTML=venueIcon(place.kind)+`<div><strong>${escape(place.name)}</strong><span>${present} here</span></div>`;
+      }
       tip.hidden=false;
       tip.style.left=Math.min(width-tip.offsetWidth-8,e.clientX+12)+'px';
-      tip.style.top=Math.max(6,e.clientY-35)+'px';
+      tip.style.top=Math.max(6,Math.min(height-tip.offsetHeight-8,e.clientY-tip.offsetHeight-8))+'px';
     },280);
   });
   canvas.addEventListener('pointerdown',e=>{
@@ -179,7 +188,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   });
   canvas.addEventListener('pointerup',e=>{
     if (multi || e.button!==0 || Math.hypot(startX-e.clientX,startY-e.clientY)>5) return;
-    onPick(hit(e.clientX,e.clientY));
+    onPick(hit(e.clientX,e.clientY,e.pointerType==='touch'));
   });
   function sync() {
     landscape.sync(); places=w.places.length; builds=w.counters.builds;
@@ -191,6 +200,12 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     zoom(factor:number) {
       input.zoom=T.MathUtils.clamp(input.zoom*factor,controls.minZoom,controls.maxZoom);
       input.updateProjectionMatrix();
+    },
+    pan(x:number,z:number) {
+      state.follow=false;
+      const angle=controls.getAzimuthalAngle(), s=Math.sin(angle), c=Math.cos(angle);
+      const target=controls.target;
+      center({x:target.x+(x*c+z*s)/input.zoom,z:target.z+(-x*s+z*c)/input.zoom});
     },
     focus(s:NonNullable<Selection>) {
       const target=s.kind==='person' ? crowd.anchor(s.id) : w.places[s.id];
@@ -222,7 +237,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       landscape.mood(state.mode==='mood');
       shadow();
       const radius=40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
-      crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,focusPoint,radius);
+      crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow,focusPoint,radius);
       if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {
         const target=controls.target;

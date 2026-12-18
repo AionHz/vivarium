@@ -1,4 +1,4 @@
-import type { Activity, PlaceKind } from '../sim/types.ts';
+import type { Activity, Person, PlaceKind, WorldState } from '../sim/types.ts';
 
 const face='M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M8.5 9h.2 M15.3 9h.2 ';
 const paths = {
@@ -70,10 +70,25 @@ const activities:Record<Activity,Icon>={
 };
 export const venueIcon=(kind:PlaceKind)=>svg(venues[kind]);
 export const activityIcon=(activity:Activity)=>svg(activities[activity]);
+const activityNames:Record<Activity,string>={
+  sleep:'Sleeping',home:'At home',work:'Working',school:'At school',eat:'Eating',eatout:'Eating out',
+  socialize:'Socializing',visit:'Visiting',date:'On a date',leisure:'Relaxing',exercise:'Exercising',
+  shop:'Shopping',worship:'At a service',walkdog:'Walking the dog',stroll:'Out for a walk',
+  sick:'Feeling sick',event:'At an event',flee:'Fleeing',shovel:'Shoveling snow',play:'Playing',
+  clinic:'Seeing a doctor',chat:'Chatting',
+};
+export const activityLabel=(activity:Activity)=>activityNames[activity];
+export function personActivity(w:WorldState,p:Person) {
+  const {path}=p, n=path.length;
+  if (p.mode==='at' || (path[0]===path[n-2] && path[1]===path[n-1])) return activityLabel(p.activity);
+  const motion=p.driving ? p.caregiver>=0 ? 'Riding' : 'Driving' : 'Walking';
+  return `${motion} to ${w.places[p.placeId].name}`;
+}
 export const moodIcon=(m:number)=>svg(m>.55?'happy':m>.25?'mood':m>-.05?'neutral':m>-.35?'sad':'upset');
 const feedIcons:Partial<Record<string,Icon>>={
   '😠':'upset','💔':'heart','💕':'heart','🌹':'heart','🎪':'flag','⭐':'star','🗳':'civic',
   '🌨':'snow','🌤':'sun','💡':'energy','🔌':'energy','🦠':'health','🗣':'social','🚨':'alert',
   '📉':'work','💸':'money','🤝':'work','🏗':'building','📦':'shop',
+  '🎄':'star','🎆':'star','🤒':'health','🩺':'health','🚪':'work',
 };
 export const feedIcon=(key:string)=>svg(feedIcons[key.replaceAll('\uFE0F','')] ?? 'feed');

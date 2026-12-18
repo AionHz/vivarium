@@ -3,27 +3,29 @@ import { COHORTS, cohortSeries } from '../sim/insight.ts';
 import { VENUES } from '../sim/data.ts';
 import { fmtTime, fmtDate } from '../sim/calendar.ts';
 import { isOpen } from '../sim/brain.ts';
-import { button, escape, svg, moodIcon, activityIcon, venueIcon, feedIcon } from './icons.ts';
+import { button, escape, svg, moodIcon, activityIcon, activityLabel, venueIcon, feedIcon } from './icons.ts';
 import type { Run } from './timeline.ts';
 
 const bar=(name:string,value:number,title:string)=>`<span class="gauge" title="${title} · ${Math.round(value*100)}%"><b>${name}</b><i><em style="width:${Math.max(0,Math.min(100,value*100))}%"></em></i></span>`;
 const close=button('close','close','Close inspector');
 const personLink=(p:Person,icon:string,end='')=>`<button class="row" data-person="${p.id}"><span>${icon}</span><span>${escape(p.first+' '+p.last)}</span><small>${end}</small>${svg('arrow')}</button>`;
 export function inspectPlace(w:WorldState,id:number) {
-    const v=w.places[id],place=VENUES[v.kind],open=isOpen(w,v,w.t);
-    const occupants=w.people.filter(p=>p.alive && p.mode==='at' && p.placeId===v.id);
-    return `<header>${venueIcon(v.kind)}<strong>${escape(v.name)}</strong>${close}</header>
-      <div class="stats"><span>${escape(w.roads[v.seg].name)}</span><b class="${open?'up':'down'}">${open?'Open':'Closed'}</b></div>
-      <div class="stats">${place.label} <span>${svg('group')} ${v.occ}</span></div>
-      <div class="rep">${bar(svg('star'),v.rep,'Reputation')} ${Math.round(v.rep*100)}%</div>
-      <div class="occupants">${occupants.map(p=>personLink(p,moodIcon(p.mood),activityIcon(p.activity))).join('')}</div>`;
+  const v=w.places[id], place=VENUES[v.kind], open=isOpen(w,v,w.t);
+  const residence=v.kind==='house' || v.kind==='apartment';
+  const occupants=w.people.filter(p=>p.alive && p.mode==='at' && p.placeId===v.id);
+  const hours=!residence && place.open!==null;
+  return `<header>${venueIcon(v.kind)}<strong>${escape(v.name)}</strong>${close}</header>
+    <div class="stats"><span>${place.label} · ${escape(w.roads[v.seg].name)}</span>${hours ? `<b class="${open?'up':'down'}">${open?'Open':'Closed'}</b>` : ''}</div>
+    ${residence || v.outdoor ? '' : `<div class="rep">${bar(svg('star'),v.rep,'Reputation')} ${Math.round(v.rep*100)}%</div>`}
+    <div class="place-count">${svg('group')} ${occupants.length ? `${occupants.length} here` : 'No one here'}</div>
+    <div class="occupants">${occupants.map(p=>personLink(p,moodIcon(p.mood),activityIcon(p.activity)+escape(activityLabel(p.activity)))).join('')}</div>`;
 }
 
 export function feed(items:FeedItem[]) {
   return items.slice(-40).reverse().map(item=>{
     const attr=item.who!==undefined && item.who>=0 ? 'data-person="'+item.who+'"' : item.place!==undefined && item.place>=0 ? 'data-place="'+item.place+'"' : 'disabled';
     return `<button ${attr} class="row" title="${fmtDate(item.t)} · ${escape(item.text)}"><span>${feedIcon(item.icon)}</span><span class="${item.tone>0?'up':item.tone<0?'down':''}">${escape(item.text)}</span><small>${fmtTime(item.t)}</small></button>`;
-  }).join('') || '<div class="empty">—</div>';
+  }).join('') || '<div class="empty">No events yet</div>';
 }
 
 type Series=[string,string,(s:Sample)=>number,boolean?];

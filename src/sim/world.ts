@@ -1,9 +1,9 @@
 // The clock. One step = one simulated minute. Everything here is deterministic given the seed:
 // all randomness comes from world-owned streams, so a forked copy (structuredClone) replays identically until a scenario diverges it.
-import { DAY, dow, holiday, minuteOfDay, updateWeather } from './calendar.ts';
+import { DAY, dow, holiday, isClosedHoliday, minuteOfDay, updateWeather } from './calendar.ts';
 import { finishExperience } from './experience.ts';
 import { VENUES } from './data.ts';
-import { decide, householdExpense, householdOf, symptomatic } from './brain.ts';
+import { decide, householdExpense, householdOf, openFor, sleepWindow, symptomatic } from './brain.ts';
 import { animalsTick } from './animals.ts';
 import { cohortSample, HIST_EVERY, recordHistory } from './insight.ts';
 import { growTopics, makeAware, post, remember, updateMood } from './mind.ts';
@@ -59,8 +59,26 @@ export function step(w: WorldState) {
   animalsTick(w);
   if (t % 60 === 0) hourly(w);
   if (minuteOfDay(t) === 0) daily(w);
+  if (minuteOfDay(t) === 7 * 60) labourMarket(w); // quits are handed in at the start of a day, not at midnight
+  if (minuteOfDay(t) === 14 * 60 + 30 && holiday(t) === 'Christmas') christmasTally(w);
   if (t % 30 === 0) sample(w);
   if (t % 5 === 0) occupancy(w);
+}
+
+/** Mid-afternoon on Christmas Day: who has family round, and who is spending it alone. */
+function christmasTally(w: WorldState) {
+  const hosts = new Set<number>();
+  for (const p of w.people) {
+    if (!p.alive || p.mode !== 'at' || p.activity !== 'visit' || p.hostHh < 0) continue;
+    for (const [id, r] of p.rels) if (r.kin && w.people[id].household === p.hostHh) { hosts.add(p.hostHh); break; }
+  }
+  let alone = 0, elders = 0;
+  for (const p of w.people) {
+    if (!p.alive || p.age < 65 || householdOf(w, p.household).length !== 1) continue;
+    elders++;
+    if (!hosts.has(p.household) && !(p.mode === 'at' && p.activity === 'visit')) alone++;
+  }
+  post(w, '🎄', `Christmas dinner: ${hosts.size} families gathered at their parents'. ${alone} of ${elders} older people who live alone have no one round`, 0);
 }
 
 function person(w: WorldState, p: Person) {
@@ -75,15 +93,29 @@ function person(w: WorldState, p: Person) {
       p.x = q.x; p.z = q.z; p.heading = q.h;
       if (p.pathPos >= p.pathLen) arrive(w, p, pl);
     }
-  } else if (t >= p.until) {
-    const before = p.activity, beforeUntil = p.until;
-    if (p.activity === 'work' && !p.job && pl.kind === 'townhall' && p.lastSearch !== undefined) tryHire(w, p);
-    finishExperience(p, t);
-    decide(w, p);
-    if (p.why && p.why.t !== t) { p.why.t = t; p.why.kind = 'duty'; p.why.act = p.activity; p.why.options = []; }
-    if (p.mode === 'at' && (p.activity !== before || p.until !== beforeUntil)) begin(w, p, w.places[p.placeId]);
+  } else {
+    // bedtime is not booked like a shift, so an evening at home can outlast it: check now and then and turn in
+    if (p.activity === 'home' && p.placeId === p.home && (t + p.id) % 5 === 0 && p.until > t) {
+      const m = t % DAY;
+      if ((m >= 19 * 60 || m < 5 * 60) && sleepWindow(w, p) > t) p.until = t;
+      // nor is Christmas dinner: a long lazy morning at home gives way when it's time to head over
+      else if (m >= 11 * 60 && m <= 14 * 60 && (t + p.id) % 30 === 0 && p.age >= 13 && holiday(t) === 'Christmas') p.until = t;
+    }
+    // a guest doesn't sit on in an empty house: when the hosts have all gone out or to bed, the visit is over
+    if (p.activity === 'visit' && p.mode === 'at' && p.hostHh >= 0 && (t + p.id) % 10 === 0 && p.until > t
+      && !householdOf(w, p.hostHh).some((q) => q.alive && q.mode === 'at' && q.placeId === p.placeId && q.activity !== 'sleep')) p.until = t;
+    if (t >= p.until) nextActivity(w, p, pl, t);
   }
   if ((t + p.id) % 5 === 0) updateMood(w, p, 5);
+}
+
+function nextActivity(w: WorldState, p: Person, pl: Place, t: number) {
+  const before = p.activity, beforeUntil = p.until;
+  if (p.activity === 'work' && !p.job && pl.kind === 'townhall' && p.lastSearch !== undefined) tryHire(w, p);
+  finishExperience(p, t);
+  decide(w, p);
+  if (p.why && p.why.t !== t) { p.why.t = t; p.why.kind = 'duty'; p.why.act = p.activity; p.why.options = []; }
+  if (p.mode === 'at' && (p.activity !== before || p.until !== beforeUntil)) begin(w, p, w.places[p.placeId]);
 }
 
 function needs(w: WorldState, p: Person, pl: Place) {
@@ -126,6 +158,8 @@ function arrive(w: WorldState, p: Person, pl: Place) {
   // stand just inside / in front of the door (renderer hides people indoors)
   p.x = pl.door.x + range(w.rng, -2, 2); p.z = pl.door.z + range(w.rng, -2, 2);
   if (pl.outdoor) { p.x = pl.x + range(w.rng, -pl.w * 0.4, pl.w * 0.4); p.z = pl.z + range(w.rng, -pl.d * 0.4, pl.d * 0.4); }
+  // the visit was planned on an estimated arrival; a slow trip doesn't buy time after closing
+  if (p.placeId !== p.home && p.activity !== 'work' && p.activity !== 'school' && p.activity !== 'visit' && p.until > w.t) p.until = w.t + openFor(w, pl, w.t, p.until - w.t);
   begin(w, p, pl);
 }
 
@@ -200,7 +234,12 @@ function toddler(w: WorldState, p: Person) {
   p.activity = TODDLER_ACT[c.activity] ?? c.activity;
   p.x = c.x + Math.sin(c.heading + 1.6) * 0.7; p.z = c.z + Math.cos(c.heading + 1.6) * 0.7; p.heading = c.heading;
   p.until = c.until;
-  const N = p.needs; N.energy = c.activity === 'sleep' ? Math.min(1, N.energy + 0.003) : Math.max(0.3, N.energy - 0.001);
+  // at home a toddler keeps their own bedtime even when the grown-up stays up
+  if (p.mode === 'at' && p.placeId === p.home && p.activity !== 'sleep') {
+    const m = minuteOfDay(w.t);
+    if ((m >= 18 * 60 || m < 6 * 60) && sleepWindow(w, p) > w.t) p.activity = 'sleep';
+  }
+  const N = p.needs; N.energy = p.activity === 'sleep' ? Math.min(1, N.energy + 0.003) : Math.max(0.3, N.energy - 0.001);
   N.hunger = c.needs.hunger; N.social = Math.max(N.social, 0.5); N.fun = Math.max(0.4, N.fun - 0.0005);
   if ((w.t + p.id) % 5 === 0) updateMood(w, p, 5);
 }
@@ -269,7 +308,6 @@ function hourly(w: WorldState) {
 
 function daily(w: WorldState) {
   fadeTies(w);
-  labourMarket(w);
   const wd = dow(w.t);
   for (const p of w.people) {
     if (!p.alive || p.age < 18) continue;
@@ -291,6 +329,14 @@ function daily(w: WorldState) {
   }
   for (let h = 0; h < w.pantry.length; h++) if (w.pantry[h] !== undefined) w.pantry[h] = Math.max(0, w.pantry[h] - 0.01); // spoilage
   if (holiday(w.t) === 'Christmas') for (const p of w.people) p.gifts = 0; // no gift shopping from Christmas Day on
+  // news that explains what the viewer is about to see: quiet streets on holidays, a busy clinic in a flu wave
+  const hol = holiday(w.t);
+  if (hol === 'Christmas Eve') post(w, '🎄', 'Christmas Eve: shops close at 2 pm, restaurants and bars at 9', 0);
+  else if (hol && isClosedHoliday(w.t)) post(w, hol === 'Christmas' ? '🎄' : '🎆', `${hol}: most of the town is closed`, 0);
+  else if (hol) post(w, '🎆', `${hol}: a late night for most of town`, 0);
+  const sick = w.people.reduce((n, p) => n + (p.alive && symptomatic(p, w.t) ? 1 : 0), 0);
+  if (!w.fluWave && sick >= w.people.length * 0.0075) { w.fluWave = true; post(w, '🤒', `Flu is going around: ${sick} people are sick at home`, -1); }
+  else if (w.fluWave && sick < w.people.length * 0.003) { w.fluWave = false; post(w, '🩺', 'The flu wave is easing', 1); }
   // flu season: someone catches it out of town (travel, visitors) about once a day per 4,000; the town spreads it from there
   if (chance(w.rng, Math.min(1, w.people.length / 4000))) {
     const p = w.people[Math.floor(rand(w.rng) * w.people.length)];

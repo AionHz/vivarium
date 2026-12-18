@@ -221,6 +221,7 @@ export interface WorldState {
   feed: FeedItem[];
   samples: Sample[];
   hist: { n: number; t: number[] }; // per-person history ring: slots written so far, slot times (insight.ts)
+  fluWave?: boolean; // a flu wave was announced and hasn't eased yet
   counters: { appts: number; topics: number; events: number; animals: number; convos: number; quits: number; hires: number; referrals: number; expansions: number; introductions: number; reunions: number; dates: number; couples: number; births: number; builds: number };
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   woods: { x: number; z: number; w: number; d: number };

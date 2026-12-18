@@ -184,6 +184,7 @@ export function labourMarket(w: WorldState) {
     if (p.activity !== 'work' && p.age < 65 && chance(w.rng, (0.01 + p.job.stress * 0.02 + p.stress * 0.02) / 30)) {
       // A quit leaves the position open for a replacement, unlike a layoff.
       remember(w, p, '🚪', `quit my job at ${w.places[p.job.placeId].name}`, -0.1, 3 * DAY);
+      post(w, '🚪', `${p.first} ${p.last} quit at ${w.places[p.job.placeId].name}`, 0, p.id, p.job.placeId);
       p.job = null; p.unemployedSince = p.quitAt = w.t; w.counters.quits++; seekers++;
     } else workers.push(p);
   }

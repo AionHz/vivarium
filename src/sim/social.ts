@@ -1,7 +1,7 @@
 // Encounters: conversations at shared places and on the street, affinity, gossip (topic diffusion),
 // mood contagion, romance → dates → couples, conflicts, and flu transmission.
 import { DAY, minuteOfDay } from './calendar.ts';
-import { chance, clamp, gauss, pairHash, pick, range } from './rng.ts';
+import { chance, clamp, gauss, pairHash, pick, rand, range } from './rng.ts';
 import { isOpen, shiftOn } from './brain.ts';
 import { makeAware, post, remember } from './mind.ts';
 import { learnCompanion } from './experience.ts';
@@ -116,8 +116,9 @@ const DATE_DUR = 100;
 
 /** The first 19:00 from `day` on (within a week) when neither has a shift near the date and a venue is open; prefers `prefer`. */
 function dateSlot(w: WorldState, a: Person, b: Person, day: number, prefer?: Place): { t: number; place: Place } | null {
+  const start = 18 * 60 + 30 + Math.floor(rand(w.rng) * 7) * 15; // 18:30–20:00, not the whole town at once
   for (let d = day; d < day + 7; d++) {
-    const t = d * DAY + 19 * 60;
+    const t = d * DAY + start;
     const clash = [a, b].some((p) => [d - 1, d].some((dd) => { const s = shiftOn(w, p, dd); return !!s && s.t0 < t + DATE_DUR + 60 && s.t1 > t - 60; }));
     if (clash) continue;
     const ok = (v: Place) => isOpen(w, v, t) && isOpen(w, v, t + DATE_DUR - 10);
@@ -308,7 +309,7 @@ function flu(w: WorldState, ps: Person[], pl: Place, crowd: number) {
 export function streetTick(w: WorldState) {
   const cell = 8, grid = new Map<number, Person[]>();
   for (const p of w.people) {
-    if (!p.alive || p.mode !== 'travel' || p.driving || p.pause > w.t || p.activity === 'flee') continue;
+    if (!p.alive || p.mode !== 'travel' || p.driving || p.pause > w.t || p.activity === 'flee' || p.caregiver >= 0) continue; // a carried toddler isn't a passer-by
     const k = Math.floor(p.x / cell) * 4096 + Math.floor(p.z / cell);
     let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(p);
   }
@@ -317,13 +318,15 @@ export function streetTick(w: WorldState) {
     for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
       const a = ps[i], b = ps[j];
       if (a.pause > w.t || b.pause > w.t) continue;
+      // people walking together (a household, a parent and child, friends heading to the same place) are already talking
+      if (a.household === b.household || a.placeId === b.placeId || a.escort === b.id || b.escort === a.id) continue;
       const r = a.rels.get(b.id);
+      if (r && w.t - r.last < 120) continue; // you don't stop again for someone you just talked to
       const known = r && r.fam > 0.25 && r.aff > -0.2;
       if (!known && !(a.traits.E > 0.75 && chance(w.rng, 0.1))) continue;
       if (!chance(w.rng, 0.35 + (a.traits.E + b.traits.E) * 0.2)) continue;
       const dur = Math.round(range(w.rng, 2, 6));
-      a.pause = b.pause = w.t + dur;
-      a.until += dur; b.until += dur;
+      a.pause = b.pause = w.t + dur; // the chat comes out of the errand: no running past closing time
       interact(w, a, b, 0.8);
     }
   }

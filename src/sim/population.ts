@@ -72,9 +72,47 @@ export function populate(w: WorldState, rng: Rng, targetPeople = 4000) {
     const type = weighted(rng, apt ? [44, 18, 8, 10, 18, 2] : [24, 27, 30, 8, 3, 8]);
     makeHousehold(w, rng, type, home, hh++);
   }
+  extendedFamily(w, rng);
   assignJobs(w, rng);
   seedRelationships(w, rng);
   seedAnimals(w, rng);
+}
+
+/**
+ * Grown children live in their own homes, often near their parents: the median American adult lives
+ * ~18 miles from their mother (Compton & Pollak 2015). The share whose parents live in this same town
+ * is a programmed estimate (~half of older households), not a measured value.
+ */
+function extendedFamily(w: WorldState, rng: Rng) {
+  const byHh = new Map<number, Person[]>();
+  for (const p of w.people) { if (!byHh.has(p.household)) byHh.set(p.household, []); byHh.get(p.household)!.push(p); }
+  const hasParents = (p: Person) => { for (const r of p.rels.values()) if (r.kin === 'parent') return true; return false; };
+  // adults heading their own household (not roommates' kids, not the live-in grandparent)
+  const grown = w.people.filter((p) => p.age >= 24 && p.age <= 62 && !hasParents(p));
+  shuffle(rng, grown);
+  const taken = new Set<number>();
+  for (const elders of byHh.values()) {
+    if (!elders.every((e) => e.age >= 55) || !chance(rng, 0.55)) continue;
+    const youngest = Math.min(...elders.map((e) => e.age));
+    const n = int(rng, 1, 3);
+    const kids: Person[] = [];
+    for (const c of grown) {
+      if (kids.length >= n) break;
+      const gap = youngest - c.age;
+      if (taken.has(c.id) || gap < 20 || gap > 40 || c.household === elders[0].household || kids.some((k) => k.household === c.household)) continue;
+      taken.add(c.id); kids.push(c);
+    }
+    for (const c of kids) {
+      for (const e of elders) link(w, e.id, c.id, { fam: 1, aff: range(rng, 0.3, 0.85), kin: 'child' }, { kin: 'parent' });
+      for (const q of byHh.get(c.household)!) {
+        if (q === c) continue;
+        const r = c.rels.get(q.id);
+        if (r?.kin === 'child') for (const e of elders) link(w, e.id, q.id, { fam: 1, aff: range(rng, 0.45, 0.9), kin: 'grandchild' }, { kin: 'grandparent' });
+        else if (r?.kin === 'spouse' || r?.kin === 'partner') for (const e of elders) link(w, e.id, q.id, { fam: 0.8, aff: range(rng, 0, 0.6), kin: 'in-law' }, { kin: 'in-law' });
+      }
+    }
+    for (let i = 0; i < kids.length; i++) for (let j = i + 1; j < kids.length; j++) link(w, kids[i].id, kids[j].id, { fam: 1, aff: range(rng, 0.1, 0.75), kin: 'sibling' });
+  }
 }
 
 /** 0 single · 1 couple · 2 couple+kids · 3 single parent · 4 roommates · 5 couple + elder parent */
@@ -142,16 +180,22 @@ export const workDays = (s: JobSpec) => Math.min(bitCount(s.days), Math.max(3, M
 /** Headcount for a role: enough people on rotating schedules to cover every opening day. */
 export const slotsFor = (s: JobSpec, staff: number) => Math.max(1, Math.round(s.n * staff * bitCount(s.days) / workDays(s)));
 /** A personal rota inside the venue's opening days, with consecutive days off. */
-function personalDays(s: JobSpec, rng: Rng): number {
+// staff at one venue take turns: each new hire's days off start two days after the last one's,
+// so a two-clerk shop isn't left with nobody on the day both happened to pick
+const rota = new WeakMap<Place, number>();
+function personalDays(s: JobSpec, rng: Rng, place: Place): number {
   let d = s.days;
   const want = workDays(s);
-  let i = pick(rng, [0, 1, 2, 3, 4, 5, 6].filter((k) => (d >> k) & 1));
+  const open = [0, 1, 2, 3, 4, 5, 6].filter((k) => (d >> k) & 1);
+  const n = rota.get(place);
+  rota.set(place, (n ?? Math.floor(rand(rng) * 7)) + 2);
+  let i = open[(n ?? Math.floor(rand(rng) * 7)) % open.length];
   while (bitCount(d) > want) { if ((d >> i) & 1) d &= ~(1 << i); i = (i + 1) % 7; }
   return d;
 }
 
 export function makeJob(place: Place, s: JobSpec, rng: Rng): Job {
-  return { placeId: place.id, role: s.role, start: s.start, end: s.end, days: personalDays(s, rng), wage: s.wage * range(rng, 0.9, 1.15), stress: s.stress };
+  return { placeId: place.id, role: s.role, start: s.start, end: s.end, days: personalDays(s, rng, place), wage: s.wage * range(rng, 0.9, 1.15), stress: s.stress };
 }
 
 function assignJobs(w: WorldState, rng: Rng) {
@@ -264,7 +308,7 @@ function seedAnimals(w: WorldState, rng: Rng) {
   for (const members of homes.values()) {
     const adult = members.find((p) => p.age >= 14) ?? members[0];
     const home = w.places[adult.home];
-    const yard = { x: home.x + Math.sin(home.rot) * (home.d / 2 + 4), z: home.z + Math.cos(home.rot) * (home.d / 2 + 4) };
+    const yard = { x: home.x - Math.sin(home.rot) * (home.d / 2 + 3), z: home.z - Math.cos(home.rot) * (home.d / 2 + 3) }; // the back garden, not the kerb by the street
     const flat = home.kind === 'apartment';
     if (chance(rng, flat ? 0.15 : 0.4)) { const d = addAnimal(w, rng, 'dog', yard.x, yard.z, adult.id, pick(rng, DOG_NAMES)); d.indoor = flat; adult.dog = d.id; }
     // most US pet cats are kept indoors (AVMA: roughly a third go outside); flats' cats never do

@@ -23,23 +23,41 @@ small{display:block;color:var(--muted);font-size:11px;font-weight:500;letter-spa
 .mark svg{width:25px;height:25px}
 #brand button{border-left:var(--divider);padding-left:12px;border-radius:0 8px 8px 0;margin-left:5px;color:#dce5ef;font-size:12px}
 #brand button svg{width:15px}
-#clock{padding:7px 8px 7px 15px;gap:13px;white-space:nowrap}
-.date{min-width:74px}
+#clock{padding:7px 9px 7px 14px;gap:12px;white-space:nowrap}
+.date{min-width:90px}
 .date strong{font-size:15px;letter-spacing:-.2px}
+.date .holiday{color:var(--mint);white-space:normal;line-height:1.1;margin-top:1px}
 #weather{display:flex;gap:7px;align-items:center;padding:0 13px;border-left:var(--divider);border-right:var(--divider);font-weight:600}
 #weather svg{color:#bddcf3;width:20px;height:20px}
-.pace{display:flex;align-items:center;gap:2px}
-.pace button{font-weight:600;font-size:12px;min-width:38px}
+.pace{display:flex;align-items:center;gap:5px}
+.pace button{font-weight:600;font-size:12px;min-width:36px}
 .pace button svg{width:13px;fill:currentColor}
 .pace [data-action=pause] svg{width:17px;stroke-width:3}
+.pace select{min-height:36px;background:#e1efff13;padding:0 22px 0 9px;font-size:12px;font-weight:600}
+.pace select option,#modes select option{background:#192738}
 #timeline{gap:14px;border-radius:12px;padding:5px 12px}
 #timeline span{display:flex;align-items:center;gap:5px;white-space:nowrap}
 #timeline .past small{color:var(--mint)}
 #rate{font-size:11px;white-space:nowrap;padding:4px 8px;color:#ffcf89}
-#modes{grid-area:1/3;justify-self:end;padding:7px;gap:3px}
+.lenses{grid-area:1/3;justify-self:end;display:grid;justify-items:end;gap:5px}
+#modes{padding:7px;gap:3px}
 #modes button{width:37px;height:37px}
 #modes button:disabled{opacity:.4}
 #modes select{position:absolute;right:0;top:calc(100% + 7px);font-size:12px;background:#192738f5;padding:6px;max-width:220px}
+.lenses:has(#modes select:not([hidden])) #map-key{margin-top:38px}
+#map-key{min-width:106px;max-width:215px;border-radius:10px;font-size:11px}
+#map-key summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;justify-content:flex-end;padding:4px 8px;min-height:26px}
+#map-key summary::-webkit-details-marker{display:none}
+#map-key summary svg{width:14px;height:14px;color:var(--muted)}
+#map-key[open] summary svg{transform:rotate(180deg)}
+#map-key ul{border-top:var(--divider);list-style:none;padding:6px 8px;margin:0;max-height:min(240px,32dvh);overflow:auto;overscroll-behavior:contain}
+#map-key li{display:flex;align-items:center;gap:7px;padding:3px 0;color:#e3eaf2}
+#map-key li i{width:9px;height:9px;border-radius:50%;flex:none;background:var(--swatch)}
+#map-key li b{margin-left:auto}
+#following{top:calc(var(--edge) + 62px);left:var(--edge);z-index:2;max-width:calc(100% - 2 * var(--edge));padding:4px 9px;min-height:36px;border-radius:10px;font-size:12px}
+#following span{overflow-wrap:anywhere}
+#following svg:first-child{color:var(--mint)}
+#following svg:last-child{width:15px;color:var(--muted)}
 #navigation{top:50%;transform:translateY(-50%);left:var(--edge);display:grid;padding:5px;gap:2px}
 #navigation button{height:36px;width:36px}
 #navigation button:last-child{border-top:var(--divider);border-radius:0 0 9px 9px}
@@ -56,7 +74,9 @@ small{display:block;color:var(--muted);font-size:11px;font-weight:500;letter-spa
 .rows{border-top:var(--divider);padding:5px 9px 8px}
 #feed .rows{max-height:146px}
 .row{width:100%;padding:0 5px;display:flex;justify-content:flex-start;gap:9px;font-size:12px;text-align:left}
-.row span:nth-child(2),.plot>span,header strong,.stats span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plot>span,.stats span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row>span:nth-child(2),header strong{overflow-wrap:anywhere;min-width:0}
+#feed .row{padding-block:4px}
 .row small{margin-left:auto;flex:none;font-size:10px}
 .row svg{width:13px;color:var(--muted)}
 .up{color:#8ee6c4}.down{color:#ffad9e}
@@ -73,11 +93,14 @@ small{display:block;color:var(--muted);font-size:11px;font-weight:500;letter-spa
 #inspector{right:var(--edge);top:calc(var(--edge) + 105px);width:300px;overflow-x:hidden;padding:10px 15px 14px;max-height:calc(100dvh - 190px - var(--edge));z-index:1}
 header,.stats,.thought,.meters,.rep,.stats span{display:flex;align-items:center;gap:7px}
 header{min-height:36px;font-size:15px}
-header button{width:28px;min-height:28px}
+header button{width:28px;min-height:28px;flex:none}
 header button:first-of-type{margin-left:auto}
 .stats{justify-content:space-between;font-size:12px;margin-top:11px}
 .stats svg{width:15px}
 .thought{padding:8px 0;color:#d5e0e8;font-size:12px}
+.current-activity,.place-count{display:flex;align-items:center;gap:7px;font-size:12px;margin-top:9px}
+.current-activity .icon,.place-count .icon{color:var(--mint);width:15px;height:15px}
+.place-count{color:#d5e0e8}
 .thought span{font-size:17px}
 .meters,.rep{margin:13px 0;justify-content:space-between}
 .gauge{display:flex;flex:1;gap:6px;flex-direction:column;align-items:center}
@@ -89,6 +112,8 @@ header button:first-of-type{margin-left:auto}
 .traits em{background:#a9baf4}
 .rels,.occupants:not(:empty){border-top:var(--divider);padding-top:5px}
 .occupants{margin-top:10px;max-height:32vh}
+.occupants:empty{margin:0}
+.occupants .row small{display:flex;align-items:center;gap:4px;max-width:45%;flex:0 1 auto;text-align:right}
 .rels .row{min-height:28px}
 .memory{font-size:11px;color:#bdcad7;margin-top:7px;overflow-wrap:anywhere;display:flex;gap:7px;align-items:baseline}
 .memory i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--up)}
@@ -165,12 +190,12 @@ header button:first-of-type{margin-left:auto}
 .plot b small{display:block;font-size:9px;line-height:1;color:inherit;opacity:.7}
 @media(max-width:1080px){
   :root{--edge:12px}
-  #brand .mark,#brand button svg,.pace button[data-speed] svg{display:none}
+  #brand .mark{display:none}
   #brand{gap:3px;padding-left:10px}
   #brand button{padding:0 4px 0 8px}
   #clock{gap:6px;padding:6px 8px}
   #weather{padding:0 8px}
-  .pace button{min-width:33px;padding:0 5px}
+  .pace button{min-width:36px;padding:0 5px}
   #modes{gap:1px;padding:5px}
   #modes button{width:32px}
 }
@@ -179,28 +204,31 @@ header button:first-of-type{margin-left:auto}
   .glass{border-radius:13px}
   .top{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   #brand{grid-area:2/1}
-  #modes{grid-area:2/2}
+  .lenses{grid-area:2/2}
   #clock{grid-area:1/1/2/-1}
   .readouts{grid-area:3/1/4/-1}
-  .top:has(select:not([hidden])) .readouts{margin-top:41px}
-  #clock{width:100%;height:54px;justify-content:space-between}
-  .date{min-width:61px}
+  #clock{width:100%;min-height:54px;height:auto;justify-content:space-between}
+  .date{min-width:82px}
   .date strong{font-size:13px}
   small{font-size:10px}
   #weather{font-size:11px;gap:4px;padding:0 6px}
   #weather svg{width:16px}
-  .pace{gap:0}
-  .pace button{font-size:11px;min-width:38px;min-height:40px}
+  .pace{gap:4px}
+  .pace button{min-width:40px;min-height:40px}
+  .pace select{min-height:40px;padding-right:13px}
   #brand,#modes{height:48px}
   #brand{padding:3px 6px 3px 10px}
   #brand strong{font-size:12px}
   #brand button{font-size:11px;min-height:40px}
   #modes button{height:38px;min-height:38px;width:38px}
+  #map-key{max-width:min(190px,49vw)}
+  #map-key summary{min-height:32px}
+  #following{top:calc(var(--edge) + 115px);max-width:calc(100% - 184px);min-height:40px}
   #timeline{min-width:0;overflow-x:auto;gap:8px}
   .dock.collapsed .panel-title :not(:first-child){display:none}
   .dock.collapsed .panel-title{width:44px;height:44px;padding:0;justify-content:center}
   #feed:not(.collapsed),#pulse:not(.collapsed){width:min(380px,calc(100% - 76px))}
-  #inspector{bottom:68px;top:auto;left:var(--edge);right:var(--edge);width:auto;max-height:52dvh}
+  #inspector{bottom:68px;top:auto;left:var(--edge);right:var(--edge);width:auto;max-height:46dvh}
   #inspector header button{width:40px;min-height:40px}
   #navigation{top:auto;bottom:var(--edge);left:50%;transform:translateX(-50%);display:flex}
   #navigation button:last-child{border:0;border-left:var(--divider);border-radius:0 9px 9px 0}
@@ -210,3 +238,5 @@ header button:first-of-type{margin-left:auto}
 }
 @media(max-width:375px){#weather svg{display:none}.pace button{padding:0 3px}}
 .tooltip{display:flex;align-items:center;gap:6px;pointer-events:none;padding:6px 10px;border-radius:8px;font-size:12px;max-width:240px;overflow-wrap:anywhere}
+.tooltip span{display:block;color:#d7e3ee}
+.tooltip>.icon{color:var(--mint)}

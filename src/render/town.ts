@@ -334,7 +334,7 @@ export function town(scene:T.Scene, w: WorldState) {
         litPane=0.;
         if(windowPower>.025) {
           float occupied=readPlace().r;
-          litPane=smoothstep(placePane.y-.035,placePane.y+.035,occupied)*windowPower;
+          if(occupied>0.) litPane=smoothstep(placePane.y-.035,placePane.y+.035,occupied)*windowPower;
         }
       `);
     shader.fragmentShader='varying float litPane;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',`
@@ -371,7 +371,7 @@ export function town(scene:T.Scene, w: WorldState) {
   }
   walls.onBeforeCompile=shader=>buildingShader(shader,false);
   roofs.onBeforeCompile=shader=>buildingShader(shader,true);
-  const parkingCap=256;
+  const parkingCap=Math.max(256,driveways.size); // every driveway can show its car at night
   const parked=new Crowd(scene,carGeometry(),parkingCap);
   const parkedContact=contactShadows(scene,parkingCap);
   parkedContact.mesh.renderOrder=-1;
@@ -434,7 +434,8 @@ export function town(scene:T.Scene, w: WorldState) {
           const rng=makeRng(p.seed);
           let start=0;
           for (const size of part.userData.paneSizes) {
-            const threshold=.035+rand(rng)*.95;
+            const rank=rand(rng);
+            const threshold=start===0 ? .025 : .095+rank*.89;
             for (let j=start;j<start+size;j++) panes[j*2+1]=threshold;
             start+=size;
           }
@@ -472,7 +473,7 @@ export function town(scene:T.Scene, w: WorldState) {
       const index=p.id*4, home=p.kind==='house' || p.kind==='apartment';
       const target=home ? Math.max(3,p.units*1.55) : Math.max(5,p.capacity*.45);
       const activity=home ? awake[p.id]/target*.86 : Math.sqrt(awake[p.id]/target)*.84;
-      data[index]=Math.min(1,activity)*255;
+      data[index]=awake[p.id] ? Math.min(1,Math.max(.065,activity))*255 : 0;
       data[index+1]=(1+T.MathUtils.clamp(mood[p.id]/Math.max(1,indoors[p.id]),-1,1))*127.5;
       data[index+2]=indoors[p.id]>0 ? 255 : 0;
     }
@@ -502,7 +503,7 @@ export function town(scene:T.Scene, w: WorldState) {
       terrain(cover, power,near);
       amount.value = cover * .8;
       powerUniform.value=power;
-      windows.emissiveIntensity=2.15;
+      windows.emissiveIntensity=1.8;
       parked.mesh.visible=near;
       parkedContact.mesh.visible=near;
     },
