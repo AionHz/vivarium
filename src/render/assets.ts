@@ -396,10 +396,15 @@ export function personGeometry(): { body: THREE.BufferGeometry; head: THREE.Buff
   return {body:p.finish(),head:head.finish()};
 }
 
-/** Car ~4.4 m long along +Z. Body painted white (tinted per instance), glass/wheels dark. */
-export function carGeometry(): THREE.BufferGeometry {
+/** Car ~4.4 m long along +Z. Body painted white (tinted per instance), glass/wheels dark. A taxi adds the lit roof sign. */
+export function carGeometry(taxi=false): THREE.BufferGeometry {
   const p=new Batch();
   const lenses=new Set<THREE.BufferGeometry>();
+  if(taxi) {
+    p.box(0x2a2a2a,0,1.76,-.18,.9,.08,.3);
+    p.box(cream,0,1.92,-.18,.86,.26,.24);
+    lenses.add(p.parts.at(-1)!);
+  }
   p.box(white,0,.66,0,1.82,.66,4.4);
   p.box(iron,0,.36,0,1.84,.15,4.25);
   const cabin=new THREE.CylinderGeometry(1,1.37,.68,4).rotateY(Math.PI/4).scale(.91,1,1.39);
@@ -495,6 +500,54 @@ export function aircraftGeometry(kind:AircraftKind):THREE.BufferGeometry {
   p.oval(white,0,.22,-length*.51,1.25,1.25,1.25);
   lenses.add(p.parts.at(-1)!);
   return litVehicle(p,lenses);
+}
+
+/** A 40-foot (12.2 m) city bus along +Z: white with a blue band, dark glass, lit sign over the windscreen. Tinted per instance. */
+export function busGeometry():THREE.BufferGeometry {
+  const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
+  p.box(white,0,1.75,0,2.55,2.6,12.1);
+  p.box(0x2c3a46,0,2.2,0,2.58,1.05,11.2);
+  p.box(0x2b62b0,0,1.32,0,2.6,.32,12.13);
+  p.box(0x2c3a46,0,2.05,6.05,2.3,1.5,.04);
+  p.box(0xf4b03a,0,2.95,6.06,1.7,.22,.04);
+  lenses.add(p.parts.at(-1)!);
+  p.box(0xc9cdd0,0,3.15,-1.5,2.2,.3,4.2);
+  for(const side of signs) {
+    for(const z of [3.9,-3.6]) p.rod(0x25292d,[side*1.0,.5,z],[side*1.3,.5,z],.5,.5,8);
+    p.box(cream,side*.95,.8,6.07,.3,.2,.05); lenses.add(p.parts.at(-1)!);
+    p.box(red,side*1.1,.9,-6.07,.2,.4,.05); lenses.add(p.parts.at(-1)!);
+  }
+  return litVehicle(p,lenses);
+}
+
+/** The Staten Island Ferry's double-ended orange boats (~94 m, Molinari class): origin at the waterline, ends along ±Z. */
+export function ferryGeometry():THREE.BufferGeometry {
+  const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
+  const hull=new THREE.Shape().moveTo(0,-47).lineTo(-6.5,-41).lineTo(-10,-28).lineTo(-10,28).lineTo(-6.5,41).lineTo(0,47)
+    .lineTo(6.5,41).lineTo(10,28).lineTo(10,-28).lineTo(6.5,-41).closePath();
+  p.add(new THREE.ExtrudeGeometry(hull,{depth:4.2,bevelEnabled:false}).rotateX(-Math.PI/2),0xe8622a,0,-1.2,0);
+  p.box(0x3b3f44,0,3.05,0,20.2,.3,70);
+  for(const [y,w,l] of [[4.6,18.6,66],[8,17,58],[11.1,14,44]] as const) {
+    p.box(0xe8622a,0,y,0,w,3,l);
+    p.box(0x3a4a55,0,y+.25,0,w+.06,1.1,l*.94);
+    lenses.add(p.parts.at(-1)!);
+  }
+  p.box(0xf2efe6,0,13.6,0,9,2,12);
+  for(const z of [-5,5]) p.box(0x3a4a55,0,13.8,z*1.21,9.06,.9,.06);
+  p.drum(0xf2efe6,0,16.4,0,1.1,1.4,3.6,10);
+  p.drum(0x1f2328,0,18.4,0,1.15,1.15,.5,10);
+  return litVehicle(p,lenses);
+}
+
+/** A rooftop water tank: a cedar barrel on a steel stand with a conical cap, about 3.6 m across and 8 m tall overall. */
+export function waterTowerGeometry():THREE.BufferGeometry {
+  const p=new Batch();
+  for(const [x,z] of [[-1.3,-1.3],[1.3,-1.3],[-1.3,1.3],[1.3,1.3]]) p.rod(0x3d3a37,[x,0,z],[x*.85,3,z*.85],.12,.12,4);
+  p.box(0x3d3a37,0,2.95,0,3.3,.2,3.3);
+  p.drum(0x8a6a4d,0,4.9,0,1.75,1.85,3.8,12);
+  for(const y of [3.5,4.7,5.9]) p.drum(0x4a4540,0,y,0,1.88,1.88,.08,12);
+  p.add(new THREE.ConeGeometry(2.05,1.6,12),0x5a5550,0,7.6,0);
+  return p.finish();
 }
 
 /** Open 6 m runabout. Origin at the waterline, bow along +Z. */

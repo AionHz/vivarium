@@ -32,6 +32,7 @@ const PER_1000: Partial<Record<PlaceKind, number>> = {
 
 export function buildCity(w: WorldState, rng: Rng, data: MapData, people: number) {
   w.cityName = 'Manhattan, New York'; w.region = 'manhattan'; w.transit = true;
+  w.realPopulation = 1694251;                              // 2020 Census, New York County
   // Central Park 1991–2020 normals: January high 39.5 °F (4.2 °C), July high 84.9 °F (29.4 °C) (NOAA NCEI)
   w.climate = { mean: 16.8, amp: 12.6 };
   w.nodes = data.nodes.map(([x, z]) => ({ x, z }));

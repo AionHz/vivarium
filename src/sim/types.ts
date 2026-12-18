@@ -237,6 +237,8 @@ export interface WorldState {
   woods: { x: number; z: number; w: number; d: number };
   river: { x: number; w: number; z0: number; z1: number };
   cityName: string;
+  /** the real place's population, when the sim follows only a sample of it */
+  realPopulation?: number;
   /** which map the world is built on: the fictional Midwest town or a real place (src/sim/maps) */
   region: 'millbrook' | 'manhattan';
   /** seasonal normal high (°C) = mean − amp·cos(season); see calendar.ts normalHigh */

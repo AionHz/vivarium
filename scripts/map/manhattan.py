@@ -244,10 +244,12 @@ for line in open(os.path.join(RAW, 'mh.geojsonseq')):
         if hw not in ROAD or p.get('area') == 'yes' or p.get('tunnel') in ('yes', 'building_passage'): continue
         if hw in ('footway', 'path', 'cycleway') and p.get('footway') in ('sidewalk', 'crossing'): continue
         pts = [proj(c) for c in g['coordinates']]
+        one = p.get('oneway')
+        if one == '-1': pts.reverse()                      # one-way against the drawing direction
         mx, mz = pts[len(pts) // 2]
         if not (X0 < mx < X1 and Z0 < mz < Z1) or (boro_at(mx, mz) != 1 and from_manhattan(mx, mz) > 1500 and p.get('bridge') != 'yes'): continue
         roads.append({'hw': hw, 'pts': pts, 'name': p.get('name') or '', 'bridge': p.get('bridge') == 'yes',
-                      'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes')), 'oneway': p.get('oneway') == 'yes'})
+                      'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes')), 'oneway': one in ('yes', '1', 'true', '-1') or (one is None and (hw.startswith('motorway') or p.get('junction') == 'roundabout'))})
         continue
     if gt in ('Polygon', 'MultiPolygon'):
         kind = next((v for (k, val), v in GREEN.items() if p.get(k) == val), None)
@@ -321,7 +323,7 @@ for r in roads:
         q = (round(x / Q) * Q, round(z / Q) * Q)
         if not pts or q != pts[-1]: pts.append(q)
     if len(pts) < 2: continue
-    city['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1, nix(r['name']), pack(pts)])
+    city['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (16 if r['oneway'] else 0), nix(r['name']), pack(pts)])
 city['names'] = names
 for b in solids:
     p = b['p']; h = b['top']

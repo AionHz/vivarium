@@ -1,0 +1,327 @@
+import * as T from 'three';
+import { minuteOfDay, dow, DAY } from '../sim/calendar.ts';
+import type { WorldState } from '../sim/types.ts';
+import { Crowd, vehiclePaint, walkingMaterial } from './actors.ts';
+import { busGeometry, carGeometry, ferryGeometry, personGeometry, truckGeometry } from './assets.ts';
+
+// Street life on a real map: the traffic and sidewalk crowds of the whole city, drawn around wherever you look.
+// The simulation follows a few thousand residents in full detail; everyone else on the street is drawn here at
+// real densities, so Midtown at 5 PM is packed and Inwood at 3 AM is nearly empty.
+//
+// Traffic: every car follows the one ahead (the Intelligent Driver Model, Treiber et al. 2000) and stops for
+// signals. Signals run a 90 s cycle, avenues first, offset along the grid for a green wave (NYC DOT times most
+// Manhattan avenues this way). Cars keep to their lane, carry on into the next block when a street changes name,
+// and join or leave the stream (garages, side streets, the curb) so each block holds its target density.
+// Mix (approx.): taxis and app cabs carry more than half of Midtown's traffic (Schaller Consulting, "Empty Seats,
+// Full Streets", 2017); box trucks and vans about one in eight; MTA buses on the avenues.
+// Visual only: it runs on real seconds, never touches the simulation and never uses w.rng.
+
+export interface Way { cls: number; width: number; oneway: boolean; name: string; pts: T.Vector3[] }
+export interface StreetInput { ways: Way[]; activity: (x: number, z: number) => number }
+
+const CYCLE = 90, WAVE = 12;                                  // signal cycle (s); green-wave speed along the grid (m/s)
+const AX = Math.sin(29 * Math.PI / 180), AZ = -Math.cos(29 * Math.PI / 180);   // Manhattan's avenues run 29° east of north
+// share of the day's peak, by hour (approx.; NYC DOT counts: a morning ramp, a flat midday, an evening peak)
+const DRIVE = [.35, .25, .18, .15, .18, .3, .6, .85, .95, .95, .93, .93, .95, .95, 1, 1, 1, .98, .9, .8, .7, .62, .55, .45];
+const WALK = [.25, .15, .1, .08, .08, .1, .2, .45, .75, .8, .75, .8, 1, .95, .8, .8, .9, 1, .85, .75, .62, .52, .42, .32];
+const PAINT = [0xc5c9cc, 0x1b1d21, 0x262d36, 0x364c63, 0xb94740, 0x66776f, 0xe4e4e0, 0x8d949a, 0x1b1d21, 0xe9e9e6];
+const CLOTHES = [0x1d2026, 0x2b3240, 0x3a3f47, 0x5d6670, 0x8a7766, 0x6b2f2f, 0x2f4f6b, 0xc8c2b6, 0x46523f, 0x9b3b45, 0x1d2026, 0x374458];
+const SKIN = [0xf1c9a5, 0xe0ac7e, 0xc68863, 0x8d5a3b, 0x5c3a24, 0xf5d5bc];
+// Staten Island Ferry: Whitehall (Manhattan) to St. George, about 25 minutes, west of Governors Island
+const FERRY: [number, number][] = [[-2336, 6296], [-2650, 6750], [-3800, 7900], [-5000, 9500], [-6300, 11300], [-7268, 12691]];
+
+const enum Kind { Car, Taxi, Truck, Bus }
+const LEN = [4.4, 4.4, 7.4, 12.2];
+type Car = { u: number; v: number; lat: number; kind: Kind; hex: number; fade: number; leaving: boolean; stop: number };
+type Stop = { u: number; offset: number; major: boolean; x: number; y: number; z: number; heading: number };
+type Lane = {
+  way: number; dir: 1 | -1; off: number; curb: boolean; v0: number; L: number; cars: Car[]; stops: Stop[];
+  next: number[]; active: boolean; minX: number; maxX: number; minZ: number; maxZ: number; bus: boolean;
+};
+type Stroke = { pts: T.Vector3[]; s: number[]; L: number; cls: number; width: number; oneway: boolean };
+
+const hash = (n: number) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+/** Signal state for an approach at time t: 0 green, 1 amber, 2 red. */
+function signal(t: number, stop: Stop) {
+  const ph = (((t + stop.offset) % CYCLE) + CYCLE) % CYCLE / CYCLE;
+  return stop.major ? (ph < .55 ? 0 : ph < .59 ? 1 : 2) : (ph >= .62 && ph < .93 ? 0 : ph >= .62 && ph < .97 ? 1 : 2);
+}
+
+export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
+  // ---------------------------------------------------------------- join OSM ways into continuous streets
+  const key = (p: T.Vector3) => `${Math.round(p.x)},${Math.round(p.z)}`;
+  const ways = input.ways.filter(r => r.pts.length >= 2);
+  const starts = new Map<string, number[]>();
+  ways.forEach((r, i) => { const k = key(r.pts[0]); const l = starts.get(k); if (l) l.push(i); else starts.set(k, [i]); });
+  const used = new Uint8Array(ways.length);
+  const dirOf = (a: T.Vector3, b: T.Vector3) => { const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1; return [dx / L, dz / L]; };
+  const strokes: Stroke[] = [];
+  ways.forEach((r, i) => {
+    if (used[i]) return;
+    used[i] = 1;
+    const pts = [...r.pts];
+    for (;;) {                                               // follow the same street straight on
+      const [ex, ez] = dirOf(pts[pts.length - 2], pts[pts.length - 1]);
+      const next = (starts.get(key(pts[pts.length - 1])) ?? []).find(j => {
+        const o = ways[j];
+        if (used[j] || o.cls !== r.cls || o.oneway !== r.oneway || o.name !== r.name) return false;
+        const [nx, nz] = dirOf(o.pts[0], o.pts[1]);
+        return ex * nx + ez * nz > .82;
+      });
+      if (next === undefined) break;
+      used[next] = 1; pts.push(...ways[next].pts.slice(1));
+    }
+    const s = [0];
+    for (let k = 1; k < pts.length; k++) s.push(s[k - 1] + Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z));
+    strokes.push({ pts, s, L: s[s.length - 1], cls: r.cls, width: r.width, oneway: r.oneway });
+  });
+  const roads = strokes.filter(k => k.cls >= 1 && k.cls <= 3 && k.L > 20);
+  const paths = strokes.filter(k => k.L > 15 && (k.cls <= 2 || k.cls >= 4));
+
+  /** Point and heading at distance s along a stroke, shifted sideways by `side` metres (right of travel). */
+  const at = (k: Stroke, s: number, side: number, out: { x: number; y: number; z: number; dx: number; dz: number }) => {
+    s = Math.min(k.L, Math.max(0, s));
+    let lo = 0, hi = k.s.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (k.s[m] <= s) lo = m; else hi = m; }
+    const a = k.pts[lo], b = k.pts[hi], f = (s - k.s[lo]) / Math.max(1e-6, k.s[hi] - k.s[lo]);
+    const L = Math.hypot(b.x - a.x, b.z - a.z) || 1, dx = (b.x - a.x) / L, dz = (b.z - a.z) / L;
+    out.x = a.x + (b.x - a.x) * f - dz * side; out.z = a.z + (b.z - a.z) * f + dx * side; out.y = a.y + (b.y - a.y) * f;
+    out.dx = dx; out.dz = dz;
+    return out;
+  };
+  const P = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+
+  // ---------------------------------------------------------------- intersections and signals
+  const rank = (k: Stroke) => {                               // avenues outrank streets; a bigger road outranks a smaller one
+    const [dx, dz] = dirOf(k.pts[0], k.pts[k.pts.length - 1]);
+    return k.cls * 2 + Math.abs(dx * AX + dz * AZ);
+  };
+  const meet = new Map<string, number[]>();
+  roads.forEach((k, i) => k.pts.forEach(p => { const id = key(p); const l = meet.get(id); if (!l) meet.set(id, [i]); else if (l[l.length - 1] !== i) l.push(i); }));
+  const stopsOf = roads.map(() => [] as { s: number; offset: number; major: boolean }[]);
+  roads.forEach((k, i) => k.pts.forEach((p, n) => {
+    const l = meet.get(key(p))!;
+    if (l.length < 2 || k.s[n] < 15 || k.s[n] > k.L - 2) return;
+    const others = l.filter(j => j !== i);
+    if (k.cls === 3 && others.every(j => roads[j].cls === 3)) return;    // ramps merging onto a highway: no light
+    const major = others.every(j => rank(roads[j]) < rank(k));
+    stopsOf[i].push({ s: k.s[n], offset: (p.x * AX + p.z * AZ) / WAVE, major });
+  }));
+
+  // ---------------------------------------------------------------- lanes
+  const lanes: Lane[] = [];
+  roads.forEach((k, i) => {
+    const total = k.cls === 1 ? (k.oneway ? 1 : 2) : Math.max(2, Math.min(k.oneway ? 5 : 6, Math.round((k.width - 4) / 3.3)));
+    const v0 = k.cls === 3 ? 20 : k.cls === 2 ? 11 : 8.5;                    // m/s: highway, avenue (25 mph limit), side street
+    const dirs: (1 | -1)[] = k.oneway ? [1] : [1, -1];
+    for (const dir of dirs) {
+      const n = k.oneway ? total : Math.max(1, Math.floor(total / 2));
+      for (let j = 0; j < n; j++) {
+        const off = k.oneway ? (j - (n - 1) / 2) * 3.2 : (j + .5) * 3.2;
+        const stops = stopsOf[i].map(st => {
+          const u = dir > 0 ? st.s : k.L - st.s;
+          at(k, st.s, dir * (k.width / 2 + .8), P);
+          return { u, offset: st.offset, major: st.major, x: P.x, y: P.y, z: P.z, heading: Math.atan2(P.dx * dir, P.dz * dir) };
+        }).sort((a, b) => a.u - b.u);
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const p of k.pts) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+        lanes.push({ way: i, dir, off, curb: j === n - 1, v0: v0 * (.92 + hash(lanes.length) * .16), L: k.L, cars: [], stops, next: [],
+          active: false, minX, maxX, minZ, maxZ, bus: k.cls === 2 && j === n - 1 && k.L > 600 });
+      }
+    }
+  });
+  // where a lane ends, the lanes it can carry on into (straight ahead or a turn)
+  const entries = new Map<string, number[]>();
+  const endOf = (l: Lane, first: boolean) => { const k = roads[l.way]; return key((l.dir > 0) === first ? k.pts[0] : k.pts[k.pts.length - 1]); };
+  lanes.forEach((l, i) => { const id = endOf(l, true); const e = entries.get(id); if (e) e.push(i); else entries.set(id, [i]); });
+  lanes.forEach(l => { l.next = (entries.get(endOf(l, false)) ?? []).filter(j => lanes[j].way !== l.way); });
+
+  // ---------------------------------------------------------------- meshes
+  const paint = vehiclePaint();
+  const fleets = [new Crowd(scene, carGeometry(), 2000, paint), new Crowd(scene, carGeometry(true), 800, paint),
+    new Crowd(scene, truckGeometry(false), 400, paint), new Crowd(scene, busGeometry(), 100, paint)];
+  const person = personGeometry(), walking = walkingMaterial();
+  const bodies = new Crowd(scene, person.body, 6000, walking), heads = new Crowd(scene, person.head, 6000, walking);
+  const lights = new Crowd(scene, new T.BoxGeometry(.5, 1.3, .5).translate(0, 5.2, 0), 1500, new T.MeshBasicMaterial());
+  const poles = new Crowd(scene, new T.CylinderGeometry(.09, .12, 5.2, 5).translate(0, 2.6, 0), 1500,
+    new T.MeshLambertMaterial({ color: 0x3c4146 }));
+  const ferry = new Crowd(scene, ferryGeometry(), 6, paint);
+  for (const c of [...fleets, ferry]) c.mesh.castShadow = true;
+  const SIGNAL = [0x3dff8f, 0xffc23d, 0xff4a3d];
+
+  // ---------------------------------------------------------------- sidewalk crowds: walkers on every block within reach
+  type Walker = { s0: number; v: number; side: number; seen: number; body: number; skin: number; scale: number };
+  const sidewalks = paths.map(k => ({ k, walkers: [] as Walker[], active: false,
+    box: k.pts.reduce((b, p) => [Math.min(b[0], p.x), Math.max(b[1], p.x), Math.min(b[2], p.z), Math.max(b[3], p.z)], [Infinity, -Infinity, Infinity, -Infinity]) }));
+  const PEAK_WALK = 1 / 2.4;                                    // walkers per metre of sidewalk, each side, Midtown at lunch
+  function populate(sw: typeof sidewalks[number], seed: number) {
+    const k = sw.k, path = k.cls >= 4, n = Math.round(k.L * PEAK_WALK * (path ? Math.max(1, k.width / 4) : 2));
+    sw.walkers = Array.from({ length: n }, (_, j) => {
+      const h = hash(seed * 7.13 + j);
+      return { s0: hash(seed + j * 1.37) * k.L, v: (h < .5 ? -1 : 1) * (1.15 + hash(j * 3.1 + seed) * .45),
+        side: path ? (hash(j * 5.7 + seed) - .5) * Math.max(1, k.width - 1) : (hash(j * 9.1 + seed) < .5 ? -1 : 1) * (k.width / 2 + 1.2 + hash(j * 2.3) * 1.6),
+        seen: hash(j * 11.3 + seed * 1.9), body: CLOTHES[Math.floor(hash(j * 13.7 + seed) * CLOTHES.length)],
+        skin: SKIN[Math.floor(hash(j * 17.9 + seed) * SKIN.length)], scale: .92 + hash(j * 19.3 + seed) * .16 };
+    });
+  }
+
+  // ---------------------------------------------------------------- traffic
+  let clock = 0, lastScan = -1;
+  const near = (b: { minX: number; maxX: number; minZ: number; maxZ: number }, x: number, z: number, R: number) =>
+    Math.max(b.minX - x, 0, x - b.maxX) ** 2 + Math.max(b.minZ - z, 0, z - b.maxZ) ** 2 < R * R;
+  const hourShare = (table: number[], t: number) => {
+    const m = minuteOfDay(t) / 60, h = Math.floor(m) % 24, f = m - Math.floor(m);
+    const weekend = dow(t) === 0 || dow(t) === 6;
+    return (table[h] * (1 - f) + table[(h + 1) % 24] * f) * (weekend ? (table === WALK ? .85 : .7) : 1);
+  };
+  const newCar = (lane: Lane, u: number, v: number, act: number): Car => {
+    const r = Math.random(), taxi = .14 + .3 * act;
+    const kind = lane.bus && r < .05 ? Kind.Bus : r < .05 + .12 ? Kind.Truck : r < .17 + taxi ? Kind.Taxi : Kind.Car;
+    return { u, v, lat: lane.off, kind, hex: kind === Kind.Taxi ? 0xf6b21b : kind === Kind.Bus || kind === Kind.Truck ? 0xffffff : PAINT[Math.floor(Math.random() * PAINT.length)],
+      fade: 0, leaving: false, stop: 0 };
+  };
+  const target = (lane: Lane, u: number, share: number) => {     // cars per metre of this lane
+    const k = roads[lane.way];
+    at(k, lane.dir > 0 ? u : k.L - u, 0, P);
+    const act = input.activity(P.x, P.z);
+    return [(1 / 160 + act * (1 / 24 - 1 / 160)) * share * (k.cls === 3 ? 1.3 : 1), act];
+  };
+  function balance(lane: Lane, share: number) {
+    const BIN = 150;
+    for (let u0 = 0; u0 < lane.L; u0 += BIN) {
+      const u1 = Math.min(lane.L, u0 + BIN), inBin = lane.cars.filter(c => !c.leaving && c.u >= u0 && c.u < u1);
+      const [want, act] = target(lane, (u0 + u1) / 2, share), goal = want * (u1 - u0);
+      if (inBin.length < goal - .5 && Math.random() < .5) {          // pull in from the curb or a garage, in a free gap
+        const u = u0 + Math.random() * (u1 - u0);
+        if (lane.cars.every(c => Math.abs(c.u - u) > 14)) {
+          const ahead = lane.cars.filter(c => c.u > u).pop();
+          lane.cars.push(newCar(lane, u, ahead ? Math.min(ahead.v, lane.v0 * .6) : lane.v0 * .6, act));
+          lane.cars.sort((a, b) => b.u - a.u);
+        }
+      } else if (inBin.length > goal * 1.6 + 1) inBin[Math.floor(Math.random() * inBin.length)].leaving = true;
+    }
+  }
+  function drive(lane: Lane, dt: number, t: number) {
+    const cars = lane.cars;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i], len = LEN[c.kind], front = c.u + len / 2;
+      let gap = Infinity, vl = 0;
+      if (i > 0) { const l = cars[i - 1]; gap = l.u - LEN[l.kind] / 2 - front; vl = l.v; }
+      while (c.stop < lane.stops.length && lane.stops[c.stop].u - 7 < front - 1) c.stop++;
+      const st = lane.stops[c.stop];
+      if (st) {
+        const state = signal(t, st), line = st.u - 7 - front;
+        if (state === 2 || (state === 1 && line > c.v * c.v / 5)) if (line < gap) { gap = line; vl = 0; }
+      }
+      // Intelligent Driver Model: a = 1.6 m/s², b = 2.5 m/s², headway 1.3 s, jam gap 2 m
+      const want = 2 + Math.max(0, c.v * 1.3 + c.v * (c.v - vl) / (2 * Math.sqrt(1.6 * 2.5)));
+      const acc = 1.6 * (1 - (c.v / lane.v0) ** 4 - (want / Math.max(.2, gap)) ** 2);
+      c.v = Math.max(0, c.v + Math.max(-8, acc) * dt);
+      c.u += c.v * dt;
+      c.lat += (lane.off - c.lat) * Math.min(1, dt * 1.5);
+      c.fade = c.leaving ? c.fade - dt : Math.min(1, c.fade + dt);
+    }
+    // cars past the end carry on into the next block, or leave the map
+    while (cars.length && cars[0].u > lane.L) {
+      const c = cars.shift()!;
+      const options = lane.next.filter(j => lanes[j].active);
+      if (!options.length) continue;
+      const to = lanes[options[Math.floor(Math.random() * options.length)]];
+      c.u -= lane.L; c.stop = 0;
+      if (to.cars.length && to.cars[to.cars.length - 1].u < c.u + 8) continue;
+      to.cars.push(c);
+    }
+    for (let i = cars.length - 1; i >= 0; i--) if (cars[i].leaving && cars[i].fade <= 0) cars.splice(i, 1);
+  }
+
+  return {
+    sync() { /* street life is drawn, not simulated */ },
+    pick: () => null,
+    headlights(d: number) { paint.emissiveIntensity = d * 2.4; },
+    /** dt: real seconds (0 while paused); focus and radius: what the camera can see. */
+    draw(alpha: number, dt: number, focus: T.Vector3, radius: number) {
+      const t = w.t + alpha;
+      clock += Math.min(.1, dt);
+      const show = radius < 2600;
+      const R = Math.min(radius * 1.15, 1100), RW = Math.min(radius * 1.15, 650);
+      const drive$ = hourShare(DRIVE, t), walk$ = hourShare(WALK, t) * (w.weather.rain > .3 ? .6 : 1);
+      // every half second: wake the lanes and sidewalks in view, put the rest to sleep
+      if (clock - lastScan > .5 || lastScan < 0) {
+        lastScan = clock;
+        for (const lane of lanes) {
+          const on = show && near(lane, focus.x, focus.z, R);
+          if (on && !lane.active) {                              // arrive mid-flow at the block's density
+            lane.cars = [];
+            for (let u = 4 + Math.random() * 20; u < lane.L - 4; u += 7) {
+              const [want, act] = target(lane, u, drive$);
+              if (Math.random() < want * 9) lane.cars.push({ ...newCar(lane, u, lane.v0 * .5, act), fade: 1 });
+              else u += 4;
+            }
+            lane.cars.sort((a, b) => b.u - a.u);
+          }
+          if (!on) lane.cars = [];
+          lane.active = on;
+          if (on) balance(lane, drive$);
+        }
+        sidewalks.forEach((sw, i) => {
+          const on = show && near({ minX: sw.box[0], maxX: sw.box[1], minZ: sw.box[2], maxZ: sw.box[3] }, focus.x, focus.z, RW);
+          if (on && !sw.active) populate(sw, i + 1);
+          if (!on) sw.walkers = [];
+          sw.active = on;
+        });
+      }
+      for (const f of [...fleets, bodies, heads, lights, poles, ferry]) f.mesh.count = 0;
+      const step = Math.min(.1, dt);
+      const sub = step > .05 ? 2 : 1;
+      for (const lane of lanes) {
+        if (!lane.active) continue;
+        if (step > 0) for (let k = 0; k < sub; k++) drive(lane, step / sub, clock);
+        const k = roads[lane.way];
+        for (const c of lane.cars) {
+          if (c.u < -2 || c.u > lane.L + 2) continue;
+          at(k, lane.dir > 0 ? c.u : k.L - c.u, lane.dir * c.lat, P);
+          const s = Math.max(.01, T.MathUtils.smoothstep(c.fade, 0, 1));
+          fleets[c.kind].put(P.x, P.y, P.z, Math.atan2(P.dx * lane.dir, P.dz * lane.dir), s, c.hex);
+        }
+        if (lane.curb) for (const st of lane.stops) {
+          if (!near({ minX: st.x, maxX: st.x, minZ: st.z, maxZ: st.z }, focus.x, focus.z, RW)) continue;
+          poles.put(st.x, st.y, st.z, st.heading, 1);
+          lights.put(st.x, st.y, st.z, st.heading, 1, SIGNAL[signal(clock, st)]);
+        }
+      }
+      // sidewalks: each walker keeps walking; whether they're out depends on the block and the hour
+      for (const sw of sidewalks) {
+        if (!sw.active) continue;
+        const k = sw.k;
+        for (let j = 0; j < sw.walkers.length; j++) {
+          const p = sw.walkers[j];
+          let s = (p.s0 + p.v * clock) % k.L; if (s < 0) s += k.L;
+          const end = Math.min(s, k.L - s);
+          if (end < 1) continue;
+          at(k, s, p.side, P);
+          const out = (.06 + .94 * input.activity(P.x, P.z)) * walk$;
+          const vis = T.MathUtils.smoothstep(out - p.seen, 0, .06) * Math.min(1, end / 6);
+          if (vis < .05) continue;
+          const angle = Math.atan2(P.dx * Math.sign(p.v), P.dz * Math.sign(p.v)), sc = p.scale * vis;
+          bodies.put(P.x, P.y, P.z, angle, sc, p.body, sc, s * 1.25);
+          heads.put(P.x, P.y, P.z, angle, sc, p.skin, sc, s * 1.25);
+        }
+      }
+      // Staten Island Ferry: every 30 minutes each way (every 15 at rush hour), 25 minutes across
+      const m = (t % DAY + DAY) % DAY, rush = (m > 6.5 * 60 && m < 9.5 * 60) || (m > 16 * 60 && m < 19.5 * 60);
+      const every = rush ? 15 : 30;
+      for (let d = Math.floor((m - 25) / every); d <= Math.floor(m / every); d++) for (const back of [false, true]) {
+        const f = (m - d * every - (back ? every / 2 : 0)) / 25;
+        if (f < 0 || f > 1) continue;
+        const e = f * f * (3 - 2 * f), path = back ? [...FERRY].reverse() : FERRY;
+        let total = 0; const seg: number[] = [0];
+        for (let i = 1; i < path.length; i++) seg.push(total += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+        const want = e * total; let i = 1; while (i < path.length - 1 && seg[i] < want) i++;
+        const g = (want - seg[i - 1]) / (seg[i] - seg[i - 1]), a = path[i - 1], b = path[i];
+        ferry.put(a[0] + (b[0] - a[0]) * g, -1.6, a[1] + (b[1] - a[1]) * g, Math.atan2(b[0] - a[0], b[1] - a[1]), 1, 0xffffff);
+      }
+      for (const f of [...fleets, bodies, heads, lights, poles, ferry]) f.flush();
+    },
+  };
+}

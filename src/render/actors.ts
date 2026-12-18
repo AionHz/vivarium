@@ -92,7 +92,7 @@ export class Crowd {
   }
 }
 
-function walkingMaterial() {
+export function walkingMaterial() {
   const material=mat.clone();
   material.onBeforeCompile=shader=>{
     shader.vertexShader='attribute vec2 gait;\n'+shader.vertexShader.replace('#include <begin_vertex>',`

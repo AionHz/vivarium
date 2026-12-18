@@ -7,6 +7,7 @@ import type { WorldState, Vec2 } from '../sim/types.ts';
 import { actors, type Mode, type Selection } from './actors.ts';
 import { town } from './town.ts';
 import { city, type CityMap } from './city.ts';
+import { streetLife } from './streets.ts';
 import { traffic } from './traffic.ts';
 import { precipitation } from './weather.ts';
 import { fireworks } from './fireworks.ts';
@@ -42,7 +43,8 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     value.copy(goal).addScaledVector(delta.add(change),decay);
     velocity.addScaledVector(change,-frequency).multiplyScalar(decay);
   }
-  const landscape=map ? city(scene,w,map) : town(scene,w), crowd=actors(scene,w), vehicles=map ? noTraffic : traffic(scene,w), weather=precipitation(scene), show=fireworks(scene,w);
+  const real=map ? city(scene,w,map) : undefined, life=real && streetLife(scene,w,real.streets);
+  const landscape=real ?? town(scene,w), crowd=actors(scene,w), vehicles=map ? noTraffic : traffic(scene,w), weather=precipitation(scene), show=fireworks(scene,w);
   const hemi=new T.HemisphereLight(0xd7eaff,0x9d8f85), key=new T.DirectionalLight();
   key.castShadow=true; key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{near:10,far:span*3});
@@ -62,6 +64,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     const darkness=1-T.MathUtils.smoothstep(s.elev,-5,4.5);
     crowd.headlights(darkness);
     vehicles.headlights(darkness);
+    life?.headlights(darkness);
     lights=w.outage ? 0 : darkness; dark=darkness; daylight=day;
     sky.setHex(0x29364f).lerp(blue,day).lerp(peach,dusk*.48);
     haze.color.copy(sky);
@@ -257,6 +260,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       const radius=40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
       crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow,focusPoint,radius);
       vehicles.draw(alpha);
+      life?.draw(alpha,dt,focusPoint,radius);
       if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {
         const target=controls.target;

@@ -221,7 +221,9 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     rate.hidden=!play.speed || play.rate>=play.speed*.89;
     if (!rate.hidden) rate.textContent=(play.rate*60).toFixed(play.rate<1/6 ? 1 : 0)+'× real time';
     if (lastCount!==w.people.length) {
-      find('#brand button span').textContent=w.people.length.toLocaleString('en-US');
+      const button=find('#brand button'), followed=w.people.length.toLocaleString('en-US');
+      button.querySelector('span')!.textContent=w.realPopulation ? w.realPopulation.toLocaleString('en-US') : followed;
+      if (w.realPopulation) button.title=`${w.realPopulation.toLocaleString('en-US')} residents (2020 Census). ${followed} live full simulated lives; everyone else fills the streets and traffic at real densities. Inspect a resident`;
       lastCount=w.people.length;
     }
     if (lastTopic!==w.topics.length) {

@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { foliage, minuteOfDay } from '../sim/calendar.ts';
 import type { Place, Weather, WorldState } from '../sim/types.ts';
+import { waterTowerGeometry } from './assets.ts';
+import type { StreetInput, Way } from './streets.ts';
 
 // Real-map regions (Manhattan first). Draws what scripts/map/manhattan.py extracted from OpenStreetMap:
 // the shoreline, parks, water, every street at its mapped width, and every building footprint extruded to its
@@ -169,12 +171,12 @@ const DECK: Record<string, number> = {
 };
 // steel or stone towers on the suspension bridges, near each shore (height above the water, approx.)
 const TOWER: Record<string, [number, number, number]> = {   // height, colour, style
-  'Brooklyn Bridge': [84, 0xb7a68a, 2], 'Manhattan Bridge': [103, 0x8e9aa3, 4], 'Williamsburg Bridge': [101, 0x9aa3a8, 4], 'George Washington Bridge': [184, 0x9aa3a8, 4],
+  'Brooklyn Bridge': [84, 0xb7a68a, 2], 'Manhattan Bridge': [103, 0x5e7f9e, 4], 'Williamsburg Bridge': [101, 0x9aa3a8, 4], 'George Washington Bridge': [184, 0x9aa3a8, 4],
 };
 
 export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const q = map.q, col = new T.Color(), tmp = new T.Color();
-  const cover = { value: 0 }, lights = { value: 0 }, clock = { value: 0 };
+  const cover = { value: 0 }, lights = { value: 0 }, clock = { value: 0 }, day = { value: 1 };
   const CHUNK = 900;
 
   // ---------------------------------------------------------------- water and land
@@ -222,7 +224,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // ---------------------------------------------------------------- streets and bridges
   const landBoxes = land.map(r => bbox(r[0]));
   const onLand = (x: number, z: number) => land.some((rings, k) => { const b = landBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, rings); });
-  const roads = map.roads.map(([cls, width, flags, name, pts]) => ({ cls, width, bridge: (flags & 1) > 0, layer: flags >> 1, name: map.names[name], pts: unpack(pts, q) }));
+  const roads = map.roads.map(([cls, width, flags, name, pts]) => ({ cls, width, bridge: (flags & 1) > 0, layer: (flags >> 1) & 7, oneway: (flags & 16) > 0, name: map.names[name], pts: unpack(pts, q) }));
   // Each named water crossing rises to its real deck height over the water and ramps down over its approaches.
   const crossings = new Map<string, { wet: T.Vector2[]; deck: number }>();
   for (const r of roads) {
@@ -302,9 +304,28 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   };
   add(street.geometry(), roadMaterial);
   add(decks.geometry(), roadMaterial, true);
+  // the same streets as lanes for traffic and sidewalks, following each bridge deck's height
+  const ways: Way[] = roads.map(r => {
+    let length = 0;
+    for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
+    const pts: T.Vector3[] = [];
+    let along = 0;
+    r.pts.forEach((b, i) => {
+      if (i && r.bridge) {
+        const a = r.pts[i - 1], L = a.distanceTo(b), n = Math.ceil(L / 25);
+        for (let k = 1; k < n; k++) { const p = a.clone().lerp(b, k / n); pts.push(new T.Vector3(p.x, heightAt(r, p, along + L * k / n, length) + ROAD_Y[r.cls] + .05, p.y)); }
+        along += L;
+      } else if (i) along += r.pts[i - 1].distanceTo(b);
+      pts.push(new T.Vector3(b.x, heightAt(r, b, along, length) + ROAD_Y[r.cls] + .05, b.y));
+    });
+    return { cls: r.cls, width: r.width, oneway: r.oneway, name: r.name, pts };
+  });
 
   // bridge towers: two near the shores of each suspension crossing, where the deck leaves the land
   const towers = new Soup();
+  // main cables, backstays and suspenders as thin lines: they read at any distance, where a 0.5 m tube would vanish
+  const wire: number[] = [], wireCol: number[] = [];
+  const line = (a: T.Vector3, b: T.Vector3, c: T.Color) => { wire.push(a.x, a.y, a.z, b.x, b.y, b.z); wireCol.push(c.r, c.g, c.b, c.r, c.g, c.b); };
   for (const [name, [height, colour, style]] of Object.entries(TOWER)) {
     const c = crossings.get(name);
     if (!c || c.wet.length < 4) continue;
@@ -316,6 +337,27 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     for (const o of c.wet) { const d = o.distanceToSquared(A); if (d > best) { best = d; B = o; } }
     const dir = B.clone().sub(A).normalize(), side = new T.Vector2(-dir.y, dir.x);
     const span = A.distanceTo(B), inset = Math.min(60, span * .08);
+    const deck = c.deck, cable = col.setHex(colour).multiplyScalar(.7).clone();
+    const tA = A.clone().addScaledVector(dir, inset), tB = B.clone().addScaledVector(dir, -inset), main = tA.distanceTo(tB);
+    const P = (v: T.Vector2, s: number, y: number) => new T.Vector3(v.x + side.x * s * 13, y, v.y + side.y * s * 13);
+    for (const s of [-1, 1]) {
+      // main span: a parabola from tower top down to just above the deck at midspan
+      const at = (u: number) => P(tA.clone().lerp(tB, u), s, deck + 3 + (height - deck - 3) * (2 * u - 1) ** 2);
+      for (let k = 0; k < 48; k++) line(at(k / 48), at((k + 1) / 48), cable);
+      for (let d = 8; d < main - 4; d += 8) { const u = d / main, top = at(u); line(top, new T.Vector3(top.x, deck, top.z), cable); }
+      // side spans: backstays down to the anchorages on land
+      for (const [t, sign] of [[tA, -1], [tB, 1]] as [T.Vector2, number][]) {
+        const anchor = t.clone().addScaledVector(dir, sign * main * .32);
+        const back = (u: number) => P(t.clone().lerp(anchor, u), s, height - (height - deck + 2) * (u * .6 + u * u * .4));
+        for (let k = 0; k < 16; k++) line(back(k / 16), back((k + 1) / 16), cable);
+        for (let d = 8; d < main * .3; d += 8) { const top = back(d / (main * .32)); line(top, new T.Vector3(top.x, deck, top.z), cable); }
+        // Brooklyn Bridge: Roebling's diagonal stays fan from the tower tops, giving the bridge its web
+        if (style === 2) for (let k = 1; k <= 10; k++) for (const way of [-sign, sign]) {
+          const foot = t.clone().addScaledVector(dir, way * k * main * .028);
+          line(P(t, s, height * .93), P(foot, s, deck), cable);
+        }
+      }
+    }
     for (const [end, sign] of [[A, 1], [B, -1]] as [T.Vector2, number][]) {
       const c0 = end.clone().addScaledVector(dir, inset * sign);
       for (const s of [-1, 1]) {              // a leg either side of the deck, joined by an arch
@@ -327,7 +369,21 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const ring = [[-17, -4], [17, -4], [17, 4], [-17, 4]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
       walls(towers, [ring], height * .78, height * .9, col.setHex(colour), 4, 0);
       flat(towers, [ring], height * .9, col.setHex(colour), 10);
+      if (style === 2) {
+        // the Brooklyn Bridge's granite towers: a solid masonry wall between the legs up to the deck, then the twin
+        // Gothic arches the roadway passes through (the wall between and around them is filled in above the arches)
+        const fill = [[-13, -3], [13, -3], [13, 3], [-13, 3]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
+        walls(towers, [fill], -2, deck - 1, col.setHex(colour), 2, 0);
+        const mid = [[-2.5, -3.5], [2.5, -3.5], [2.5, 3.5], [-2.5, 3.5]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
+        walls(towers, [mid], -2, height * .78, col.setHex(colour), 2, 0);
+        walls(towers, [fill], deck + 28, height * .78, col.setHex(colour), 2, 0);
+      }
     }
+  }
+  if (wire.length) {
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(wire, 3)); g.setAttribute('color', new T.Float32BufferAttribute(wireCol, 3));
+    scene.add(new T.LineSegments(g, new T.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .85 })));
   }
 
   // ---------------------------------------------------------------- buildings
@@ -340,10 +396,36 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const GX = 4, gx0 = w.bounds.minX - 3000, gz0 = w.bounds.minZ - 3000;
   const GW = Math.ceil((w.bounds.maxX - w.bounds.minX + 6000) / GX), GH = Math.ceil((w.bounds.maxZ - w.bounds.minZ + 6000) / GX);
   const built = new Uint8Array(GW * GH);
+  // floor space per 100 m cell: where the city's people are (offices by day, homes by night), for street crowds and traffic
+  const AC = 100, AW = Math.ceil(GW * GX / AC), AH = Math.ceil(GH * GX / AC), floorSpace = new Float32Array(AW * AH);
+  const tanks: number[] = [];
+  // Times Square: the bowtie between 42nd and 47th Streets is walled with lit screens on every building that faces it
+  const TS0 = new T.Vector2(-126, 222), TS1 = new T.Vector2(51, -167), tsDir = TS1.clone().sub(TS0).normalize(), tsLen = TS0.distanceTo(TS1);
+  const screenPos: number[] = [], signUv: number[] = [], signSeed: number[] = [];
+  const screens = (ring: Ring, base: number, top: number, k: number) => {
+    let cx = 0, cz = 0; for (const p of ring) { cx += p.x; cz += p.y; } cx /= ring.length; cz /= ring.length;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length], L = a.distanceTo(b);
+      if (L < 7) continue;
+      const m = a.clone().add(b).multiplyScalar(.5), u = Math.max(0, Math.min(tsLen, m.clone().sub(TS0).dot(tsDir)));
+      const foot = TS0.clone().addScaledVector(tsDir, u), toSq = foot.clone().sub(m), d = toSq.length();
+      if (d > 48 || d < 4) continue;
+      let nx = b.y - a.y, nz = a.x - b.x; const nl = Math.hypot(nx, nz); nx /= nl; nz /= nl;
+      if (nx * (m.x - cx) + nz * (m.y - cz) < 0) { nx = -nx; nz = -nz; }        // outward
+      if ((nx * toSq.x + nz * toSq.y) / d < .55) continue;                       // must face the square
+      const y0 = base + 4 + hash(k * 3 + i) * 3, y1 = Math.min(top - 2, y0 + 12 + hash(k * 5 + i) * 26);
+      if (y1 - y0 < 6) continue;
+      const P = (p: T.Vector2, y: number) => [p.x + nx * .4, y, p.y + nz * .4];
+      screenPos.push(...P(a, y0), ...P(b, y0), ...P(b, y1), ...P(a, y0), ...P(b, y1), ...P(a, y1));
+      signUv.push(0, 0, L, 0, L, y1 - y0, 0, 0, L, y1 - y0, 0, y1 - y0);
+      const sd = hash(k * 11 + i * 7); for (let v = 0; v < 6; v++) signSeed.push(sd);
+    }
+  };
   map.buildings.forEach(([style, base, top, colour, roofColour, packed, roof], k) => {
     const rings = packed.map(r => unpack(r, q)).filter(r => r.length >= 3);
     if (!rings.length || top - base < .5) return;
     const seed = hash(k + 1), b = bbox(rings[0]);
+    if (b[1] > -200 && b[0] < 130 && b[3] > -230 && b[2] < 290 && top > 12) screens(rings[0], base, top, k);
     const palette = WALL[style] ?? WALL[0];
     col.setHex(palette[Math.floor(seed * palette.length)]);
     if (colour >= 0) col.lerp(tmp.setHex(colour), .65);
@@ -359,6 +441,17 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     else col.setHex(style === 1 ? 0x8c9096 : ROOF[Math.floor(hash(k * 13 + 5) * ROOF.length)]);
     if (shape === 1 || shape === 2) crown(s, rings[0], Math.max(base, eave), top, shape, col);
     else flat(s, rings, slope, col, 10, normal);
+    const area = (b[1] - b[0]) * (b[3] - b[2]) * .7, ai = Math.floor(((b[0] + b[1]) / 2 - gx0) / AC), aj = Math.floor(((b[2] + b[3]) / 2 - gz0) / AC);
+    if (ai >= 0 && aj >= 0 && ai < AW && aj < AH) floorSpace[aj * AW + ai] += area * Math.max(1, (top - base) / 3.3);
+    // rooftop water tanks: New York's mid-rise buildings (6+ storeys) need them to keep upper-floor pressure; ~1 in 3 here
+    if (!shape && style !== 1 && top > 19 && top < 90 && area > 160 && hash(k * 29 + 7) < .33) {
+      let cx = 0, cz = 0;
+      for (const p of rings[0]) { cx += p.x; cz += p.y; }
+      cx /= rings[0].length; cz /= rings[0].length;
+      const f = .35 + hash(k * 31) * .3, c = rings[0][Math.floor(hash(k * 37) * rings[0].length)];
+      const x = cx + (c.x - cx) * f, z = cz + (c.y - cz) * f;
+      if (inPolygon(x, z, rings)) tanks.push(x, top, z, hash(k * 41) * 6.28, .85 + hash(k * 43) * .35);
+    }
     for (let i = Math.max(0, Math.floor((b[0] - gx0) / GX)); i <= Math.min(GW - 1, Math.floor((b[1] - gx0) / GX)); i++)
       for (let j = Math.max(0, Math.floor((b[2] - gz0) / GX)); j <= Math.min(GH - 1, Math.floor((b[3] - gz0) / GX)); j++)
         if (!built[j * GW + i] && inPolygon(gx0 + (i + .5) * GX, gz0 + (j + .5) * GX, rings)) built[j * GW + i] = 1;
@@ -367,11 +460,11 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // facade shader: window grid per style, lit rooms at night, snow on roofs
   const buildingMaterial = new T.MeshLambertMaterial({ vertexColors: true, emissive: 0xffc27a });
   buildingMaterial.onBeforeCompile = shader => {
-    shader.uniforms.cover = cover; shader.uniforms.lights = lights; shader.uniforms.clock = clock;
+    shader.uniforms.cover = cover; shader.uniforms.lights = lights; shader.uniforms.clock = clock; shader.uniforms.day = day;
     shader.vertexShader = 'attribute vec3 facade; varying vec3 vFacade; varying float vY;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFacade=facade; vY=position.y;');
     shader.fragmentShader = `
-      uniform float cover, lights, clock;
+      uniform float cover, lights, clock, day;
       varying vec3 vFacade; varying float vY;
       float cityHash(vec3 p) { p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
       float glass=0.; float lit=0.;
@@ -410,9 +503,77 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       #include <emissivemap_fragment>
       totalEmissiveRadiance*=lit*(.75+.5*fract(vFacade.z*13.7));
       if(style>.5 && style<1.5) totalEmissiveRadiance*=vec3(.85,1.1,1.75);   // office glass: cool white fluorescent, homes stay amber
+      // glass reflects the sky: more at grazing angles (Fresnel), brighter higher up where it sees open sky instead of the street
+      if(glass>0. && day>0.) {
+        float fr=pow(1.-abs(normalize(normal).z),2.);
+        vec3 seen=mix(vec3(.26,.31,.36),vec3(.66,.77,.88),smoothstep(0.,240.,vY+60.*fract(vFacade.z*7.1)));
+        totalEmissiveRadiance+=glass*day*seen*(.1+.45*fr)*(style>.5 && style<1.5 ? 1. : .45);
+      }
     `);
   };
   for (const s of chunks.values()) add(s.geometry(), buildingMaterial, true);
+  {
+    const mesh = new T.InstancedMesh(waterTowerGeometry(), new T.MeshLambertMaterial({ vertexColors: true }), tanks.length / 5);
+    const m = new T.Matrix4(), qt = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3();
+    for (let i = 0; i < tanks.length / 5; i++) {
+      const [x, y, z, a, k] = tanks.slice(i * 5, i * 5 + 5);
+      mesh.setMatrixAt(i, m.compose(v.set(x, y, z), qt.setFromAxisAngle(T.Object3D.DEFAULT_UP, a), sc.setScalar(k)));
+    }
+    mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
+  }
+  // activity 0–1: floor space nearby, softened over 300 m, relative to the busiest blocks (Midtown)
+  const activityGrid = new Float32Array(AW * AH);
+  for (let j = 0; j < AH; j++) for (let i = 0; i < AW; i++) {
+    let sum = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < AW && jj < AH) sum += floorSpace[jj * AW + ii] * (a || b ? .6 : 1); }
+    activityGrid[j * AW + i] = sum;
+  }
+  const busiest = [...activityGrid].filter(v => v > 0).sort((a, b) => a - b);
+  const top98 = busiest[Math.floor(busiest.length * .985)] || 1;
+  for (let i = 0; i < activityGrid.length; i++) activityGrid[i] = Math.min(1, Math.sqrt(activityGrid[i] / top98));
+  const activity = (x: number, z: number) => {
+    const fx = (x - gx0) / AC - .5, fz = (z - gz0) / AC - .5, i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+    const g = (a: number, b: number) => a >= 0 && b >= 0 && a < AW && b < AH ? activityGrid[b * AW + a] : 0;
+    return (g(i, j) * (1 - u) + g(i + 1, j) * u) * (1 - v) + (g(i, j + 1) * (1 - u) + g(i + 1, j + 1) * u) * v;
+  };
+  const streets: StreetInput = { ways, activity };
+  if (screenPos.length) {
+    // each screen cycles through a few kinds of ad: a full-bleed photo-like gradient, a brand block with a bold mark,
+    // and a scrolling news ticker band. uv is in metres so the 0.6 m LED pixel grid stays square at every size.
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(screenPos, 3));
+    g.setAttribute('uv', new T.Float32BufferAttribute(signUv, 2));
+    g.setAttribute('seed', new T.Float32BufferAttribute(signSeed, 1));
+    const mat = new T.ShaderMaterial({
+      uniforms: { clock },
+      vertexShader: `attribute float seed; varying vec2 vUv; varying float vSeed; varying vec2 vSize;
+        void main(){ vUv=uv; vSeed=seed; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: `uniform float clock; varying vec2 vUv; varying float vSeed;
+        vec3 hue(float h){ return clamp(abs(fract(h+vec3(0.,.667,.333))*6.-3.)-1.,0.,1.); }
+        float h1(float n){ return fract(sin(n)*43758.5453); }
+        void main(){
+          float slot=floor(clock/9.+vSeed*7.), r=h1(slot*1.7+vSeed*91.), kind=floor(r*3.);
+          vec3 a=hue(h1(slot+vSeed*13.)), b=hue(h1(slot*3.1+vSeed*5.));
+          vec2 p=vUv; vec3 c;
+          if(kind<1.){            // photo-like: soft diagonal gradient with a bright subject blob
+            c=mix(a*.35,b,smoothstep(0.,1.,fract((p.x*.04+p.y*.06)+r)));
+            c+=vec3(1.,.95,.85)*smoothstep(5.,0.,length(p-vec2(6.+r*10.,6.)));
+          } else if(kind<2.){     // brand block: flat colour, a white disc logo and a text bar
+            c=a*.9+.05; float logo=step(length(p-vec2(5.,fract(p.y/40.)*0.+5.)),3.);
+            c=mix(c,vec3(1.),logo); c=mix(c,vec3(1.),step(abs(p.y-2.),.6)*step(.5,fract(p.x*.7))*step(8.5,p.x));
+          } else {                // ticker: dark field, a lit band of scrolling "letters"
+            c=vec3(.03,.04,.08)+b*.15;
+            float band=step(abs(p.y-3.),1.2), ch=step(.35,h1(floor(p.x*1.6-clock*8.)+vSeed));
+            c=mix(c,vec3(1.,.85,.35),band*ch);
+          }
+          vec2 px=fract(p/.6)-.5; c*=1.-.35*smoothstep(.3,.5,max(abs(px.x),abs(px.y)));    // LED grid
+          c*=.85+.15*sin(clock*2.+vSeed*40.);
+          gl_FragColor=vec4(c*1.6,1.);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const m = new T.Mesh(g, mat); m.renderOrder = 1; scene.add(m);
+  }
   add(towers.geometry(), buildingMaterial, true);
 
   // ---------------------------------------------------------------- park trees
@@ -496,6 +657,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   }
 
   return {
+    streets,
     sync() { /* the real map is static; sim places sit in buildings that are already drawn */ },
     residents() { /* room lights follow the time of day (see update) */ },
     mood(_: boolean) { /* the mood lens needs per-place buildings; not drawn on real maps yet */ },
@@ -505,7 +667,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       // share of rooms lit: most in the evening, few after midnight, some before dawn
       const h = minuteOfDay(t) / 60;
       const share = h >= 17 ? .85 : h < 1 ? .6 : h < 5 ? .22 : h < 8 ? .55 : .5;
-      lights.value = power * share;
+      lights.value = power * share; day.value = 1 - power;
       buildingMaterial.emissiveIntensity = 1.5;
       roadMaterial.emissiveIntensity = power * .025;
       const f = foliage(t);
