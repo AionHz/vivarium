@@ -35,10 +35,13 @@ export function makePerson(w: WorldState, rng: Rng, o: PersonOpts): Person {
     stress: range(rng, 0.05, 0.3), mood: range(rng, 0, 0.35), fear: 0,
     money: 0, hasCar: age >= 17 && chance(rng, 0.9),
     shirt: pick(rng, SHIRTS), skin: pick(rng, SKINS),
-    rels: new Map(), memories: [],
+    // Stable shape for the per-minute hot loop, even after learning or joining an outing.
+    lastExercise: undefined, exerciseTime: undefined, lastSearch: undefined, referredBy: undefined,
+    experience: undefined, outing: undefined, regulars: undefined, why: undefined, hist: undefined,
+    rels: new Map(), memories: [], learned: { activities: {}, places: new Map() },
     mode: 'at', activity: 'sleep', placeId: o.home, until: 0,
     path: [], pathLen: 0, pathPos: 0, speed: 0, driving: false, x: 0, z: 0, heading: 0,
-    schoolId: -1, apptId: -1, hostHh: -1, sickUntil: -1, infected: -1, immuneUntil: -1, lateCount: 0, lastMeal: 0, unemployedSince: -1,
+    schoolId: -1, apptId: -1, hostHh: -1, sickUntil: -1, infected: -1, immuneUntil: -1, lateCount: 0, lastMeal: 0, lastErrand: -(w.people.length % 4) * 1440, exerciseHabit: 0, unemployedSince: -1,
     thought: '', alive: true, pause: 0, gifts: age >= 16 ? int(rng, 2, 7) : age >= 8 ? int(rng, 0, 2) : 0, dog: -1, lastWalk: -1e9, adopted: [],
   };
   const home = w.places[o.home];
@@ -50,7 +53,7 @@ export function makePerson(w: WorldState, rng: Rng, o: PersonOpts): Person {
 
 export function link(w: WorldState, a: number, b: number, r: Partial<Rel>, rb?: Partial<Rel>) {
   if (a === b) return;
-  const base: Rel = { fam: 0, aff: 0, rom: 0, last: w.t };
+  const base: Rel = { fam: 0, aff: 0, rom: 0, last: w.t, reward: 0 };
   w.people[a].rels.set(b, { ...base, ...r });
   w.people[b].rels.set(a, { ...base, ...r, ...(rb ?? {}) });
 }
@@ -168,6 +171,14 @@ function assignJobs(w: WorldState, rng: Rng) {
   const slots: { place: Place; s: JobSpec }[] = [];
   for (const pl of w.places) if (!pl.vacantLot) for (const s of JOBS[pl.kind] ?? []) for (let i = 0; i < slotsFor(s, pl.staff); i++) slots.push({ place: pl, s });
   shuffle(rng, slots);
+  // Small experiments still use the full map. Sample the labour force's share of local
+  // positions before sorting by skill, so single-worker roles don't overwhelm the town.
+  const target = Math.round(seekers.length * (0.96 - remoteShare));
+  if (slots.length > target) {
+    slots.length = target;
+    for (const pl of w.places) if (JOBS[pl.kind]) pl.positions = {};
+    for (const { place, s } of slots) place.positions![s.role] = (place.positions![s.role] ?? 0) + 1;
+  }
   // high-skill roles prefer older + conscientious candidates
   const skilled = new Set(['Doctor', 'Principal', 'Plant manager', 'Mayor', 'Accountant', 'Software dev', 'Store manager', 'Teacher', 'Nurse', 'Pastor']);
   slots.sort((a, b) => Number(skilled.has(b.s.role)) - Number(skilled.has(a.s.role)));

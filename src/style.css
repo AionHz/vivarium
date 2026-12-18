@@ -1,4 +1,4 @@
-:root{color-scheme:dark;font:13px/1.35 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:#f2f6fb;--mint:#78e6c2;--muted:#aebcc9;--edge:18px;--divider:1px solid #e2f0ff20}
+:root{--up:#8ee6c4;--down:#ffad9e;--g0:#63e4ba;--g1:#9cf0cf;--g2:#3fbf92;--g3:#c4f5df;--w0:#ff907e;--w1:#ffc07d;--w2:#f06a62;--w3:#ffd9a6;color-scheme:dark;font:13px/1.35 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:#f2f6fb;--mint:#78e6c2;--muted:#aebcc9;--edge:18px;--divider:1px solid #e2f0ff20}
 *{box-sizing:border-box}
 body,#app{margin:0;width:100%;height:100dvh;overflow:hidden;background:#202e40}
 canvas{display:block;cursor:grab;touch-action:none}
@@ -70,7 +70,7 @@ small{display:block;color:var(--muted);font-size:11px;font-weight:500;letter-spa
 .marks div{position:relative;height:18px}
 .marks div span{position:absolute;transform:translateX(-50%)}
 .empty{text-align:center;color:var(--muted);padding:10px}
-#inspector{right:var(--edge);top:calc(var(--edge) + 105px);width:282px;padding:10px 15px 14px;max-height:calc(100dvh - 190px - var(--edge));z-index:1}
+#inspector{right:var(--edge);top:calc(var(--edge) + 105px);width:300px;overflow-x:hidden;padding:10px 15px 14px;max-height:calc(100dvh - 190px - var(--edge));z-index:1}
 header,.stats,.thought,.meters,.rep,.stats span{display:flex;align-items:center;gap:7px}
 header{min-height:36px;font-size:15px}
 header button{width:28px;min-height:28px}
@@ -90,7 +90,79 @@ header button:first-of-type{margin-left:auto}
 .rels,.occupants:not(:empty){border-top:var(--divider);padding-top:5px}
 .occupants{margin-top:10px;max-height:32vh}
 .rels .row{min-height:28px}
-.memory{font-size:11px;color:#bdcad7;margin-top:7px;overflow-wrap:anywhere}
+.memory{font-size:11px;color:#bdcad7;margin-top:7px;overflow-wrap:anywhere;display:flex;gap:7px;align-items:baseline}
+.memory i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--up)}
+.memory.neg i{background:var(--down)}
+/* tooltips that also work on tap (focus) */
+.tip{position:relative}
+.tip:is(:hover,:focus)::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);white-space:nowrap;background:#0b1522f5;color:#f2f6fb;border:1px solid #e9f3ff30;padding:3px 7px;border-radius:6px;font-family:inherit;font-size:11px;font-weight:500;font-style:normal;line-height:1.3;pointer-events:none;z-index:3}
+.tip.l::after{left:0;transform:none}.tip.r::after{left:auto;right:0;transform:none}
+.tip.below::after{bottom:auto;top:calc(100% + 6px)}
+.tip.wrap::after{white-space:normal;width:190px}
+.tip:focus{outline:none}
+/* why card: signed parts of the mood target, then the last decision */
+.why{margin:12px 0 4px;padding-top:10px;border-top:var(--divider)}
+.why-bar{display:flex;align-items:center;gap:6px}
+.why-bar>.icon{width:15px;height:15px;color:var(--muted)}
+.dbar{position:relative;flex:1;height:18px;border-radius:5px;background:#ffffff0d}
+.dbar .zero{position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:#e2f0ff55}
+.seg{position:absolute;top:0;bottom:0;display:flex;align-items:center;justify-content:center;background:var(--g0);color:#0d2a22;border-right:1px solid #12202f;cursor:default}
+.seg[data-shade="1"]{background:var(--g1)}.seg[data-shade="2"]{background:var(--g2)}.seg[data-shade="3"]{background:var(--g3)}
+.seg.neg{background:var(--w0);color:#3a160c;border:0;border-left:1px solid #12202f}
+.seg.neg[data-shade="1"]{background:var(--w1)}.seg.neg[data-shade="2"]{background:var(--w2)}.seg.neg[data-shade="3"]{background:var(--w3)}
+.seg .icon{width:12px;height:12px;stroke-width:2.2;display:none}
+.seg.wide .icon{display:block}
+.dbar .goal{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:#fff;border-radius:1px;z-index:1}
+.dbar .now{position:absolute;top:50%;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:#fff;border:2px solid #12202f;z-index:2;pointer-events:none}
+.decide{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:9px;font-size:12px;min-height:24px}
+.decide .tag{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);margin-right:2px}
+.decide .act,.chip{display:inline-flex;align-items:center;gap:4px}
+.decide .icon{width:14px;height:14px}
+.chip{padding:2px 7px;border-radius:999px;border:1px solid #e2f0ff2e;color:#cfdae5;cursor:default}
+.chip.on{background:var(--mint);border-color:var(--mint);color:#123532;font-weight:600}
+.decide small{margin-left:auto}
+/* life line */
+.life{margin:10px 0 4px}
+.keys{display:flex;align-items:center;gap:2px;font-size:11px}
+.key{min-height:24px;padding:0 6px;gap:4px;color:var(--muted);font-weight:500;display:inline-flex;align-items:center}
+.key i{width:10px;height:2px;border-radius:1px;background:currentColor}
+.key.mood{color:#63e4ba;padding-left:0}.key.mood i{height:3px}
+.key[aria-pressed=true],.key[aria-pressed=true]:hover{background:#ffffff14;color:#e5edf4}
+.key.stress i{background:#ff907e}.key.social i{background:#c9adff}.key.money i{background:#ffd17d}
+.keys small{margin-left:auto}
+.chart{position:relative;height:64px;margin-top:4px;border-radius:6px;background:#ffffff08}
+.chart svg{position:absolute;inset:0;width:100%;height:100%;fill:none}
+.chart path{vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round}
+.chart .day{stroke:#e2f0ff1f;stroke-width:1}
+.chart .base{stroke:#e2f0ff33;stroke-width:1;stroke-dasharray:2 3}
+.ln{stroke-width:1.3;opacity:.8}.ln.mood{stroke:#63e4ba;stroke-width:2;opacity:1}
+.ln.stress{stroke:#ff907e}.ln.social{stroke:#c9adff}.ln.money{stroke:#ffd17d}
+.pins{position:absolute;inset:0;pointer-events:none}
+.pin{position:absolute;top:-5px;width:0;height:0;margin-left:-5px;border:5px solid transparent;border-bottom:7px solid var(--up);border-top:0;pointer-events:auto;cursor:default}
+.pin.neg{top:auto;bottom:-5px;border-bottom:0;border-top:7px solid var(--down)}
+.pin.neg::after{bottom:auto;top:calc(100% + 6px)}
+/* folded sections */
+.fold{border-top:var(--divider);margin-top:8px}
+.fold summary{list-style:none;display:flex;align-items:center;gap:7px;min-height:34px;cursor:pointer;font-size:12px;font-weight:600;color:#dbe4ed}
+.fold summary::-webkit-details-marker{display:none}
+.fold summary .icon{width:15px;height:15px;color:var(--mint)}
+.fold summary .icon:last-child{margin-left:auto;color:var(--muted);transition:transform .14s}
+.fold:not([open]) summary .icon:last-child{transform:rotate(-90deg)}
+.fold .meters:first-child{margin-top:4px}
+.fold .rels{border-top:0;padding-top:0}
+/* pulse: two-group split */
+.cohort{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:6px 14px 7px;border-top:var(--divider);font-size:11px}
+.cohort>.icon{width:14px;height:14px;color:var(--muted)}
+.cohort select{min-height:26px;font-size:11px;padding:0 4px;background:#ffffff0d;flex:1;min-width:0;max-width:100%}
+.cohort select option{background:#192738}
+.legend{display:flex;align-items:center;gap:8px;width:100%;color:#dbe4ed}
+.legend:empty{display:none}
+.lg{display:inline-flex;align-items:center;gap:4px}
+.lg i{width:14px;border-top:2px solid currentColor}
+.lg.dash i{border-top-style:dashed}
+.rule{margin-left:auto;padding:0 6px;border:1px solid #ffd17d88;color:#ffd17d;border-radius:999px;font-size:10px;line-height:16px;cursor:help}
+.collapsed .cohort{display:none}
+.plot b small{display:block;font-size:9px;line-height:1;color:inherit;opacity:.7}
 @media(max-width:1080px){
   :root{--edge:12px}
   #brand .mark,#brand button svg,.pace button[data-speed] svg{display:none}
@@ -128,7 +200,7 @@ header button:first-of-type{margin-left:auto}
   .dock.collapsed .panel-title :not(:first-child){display:none}
   .dock.collapsed .panel-title{width:44px;height:44px;padding:0;justify-content:center}
   #feed:not(.collapsed),#pulse:not(.collapsed){width:min(380px,calc(100% - 76px))}
-  #inspector{bottom:68px;top:auto;left:var(--edge);right:var(--edge);width:auto;max-height:46dvh}
+  #inspector{bottom:68px;top:auto;left:var(--edge);right:var(--edge);width:auto;max-height:52dvh}
   #navigation{top:auto;bottom:var(--edge);left:50%;transform:translateX(-50%);display:flex}
   #navigation button:last-child{border:0;border-left:var(--divider);border-radius:0 9px 9px 0}
   #app:has(.dock:not(.collapsed)) #navigation{left:var(--edge);bottom:68px;display:grid;transform:none}

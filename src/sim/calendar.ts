@@ -89,7 +89,7 @@ export function planWeather(rng: Rng, day: number) {
 
 export function updateWeather(w: WorldState) {
   const day = dayIndex(w.t);
-  while (w.weatherPlan.length <= day + 1) w.weatherPlan.push(planWeather(w.rng, w.weatherPlan.length));
+  while (w.weatherPlan.length <= day + 1) w.weatherPlan.push(planWeather(w.weatherRng, w.weatherPlan.length));
   const p = w.weatherPlan[day];
   const m = minuteOfDay(w.t);
   // diurnal temperature: min ~7am, max ~3pm

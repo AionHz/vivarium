@@ -1,3 +1,4 @@
 # Vivarium log (newest first)
 
+- 2026-12-18 · Claude Opus 5.5 (lead) + gpt-6.3-astra (sim) + gpt-6.2-sol (render) + Claude Opus (UI) · v2: choices learn from felt mood, belonging needs closeness, labour churn; why-card, life line and cohort splits; ACES lighting, occupancy windows, mood lens, GPU snow. Review fixes: family ties repair, dates avoid shifts, kids not taken on errands before school, honest cohort/ledger notes · Status: shipped (see git) · next: eatout icon, SVG memory icons, rotating work schedules, per-household apartment rooms · thread: Vivarium lead
 - 2026-12-18 · claude-opus (lead) + Astra/Neon/AG builders · First full release: deterministic 4000-person Millbrook sim (work rotas, school, child care, dates, weather, holidays), observe-only 3D view, scenarios-in-code with seed/placebo experiment script; time use checked against ATUS. · Status: see commit · next: job churn (no new openings after calibration) · thread: this lead thread

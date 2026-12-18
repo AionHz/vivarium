@@ -1,9 +1,11 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { isOpen } from '../sim/brain.ts';
 import { ROAD_HALF } from '../sim/town.ts';
 import { makeRng, rand } from '../sim/rng.ts';
 import type { Place, WorldState } from '../sim/types.ts';
-import { buildBuilding, paint, propGeometry, treeGeometry } from './assets.ts';
+import { buildBuilding, carGeometry, paint, propGeometry, treeGeometry } from './assets.ts';
+import { carColor, contactShadows, Crowd, moodColor } from './actors.ts';
 
 const snow = new T.Color(0xf2f7fc);
 const vertex = new T.MeshLambertMaterial({ vertexColors: true });
@@ -50,9 +52,58 @@ class Stamps {
 // The farm records use lot orientation. The models face +Z towards their road.
 const facing=(p:Place)=>p.kind==='farm' ? (p.roadPt.z>p.z ? 0 : Math.PI) : p.rot;
 
-function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry) {
+const worldSurface=`
+  #include <begin_vertex>
+  vec4 surfacePosition=vec4(transformed,1.);
+  #ifdef USE_INSTANCING
+    surfacePosition=instanceMatrix*surfacePosition;
+  #endif
+  surface=(modelMatrix*surfacePosition).xz;
+`;
+function grain(material:T.MeshLambertMaterial, strength:number) {
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.grainStrength={value:strength};
+    shader.vertexShader='varying vec2 surface;\n'+shader.vertexShader.replace('#include <begin_vertex>',worldSurface);
+    shader.fragmentShader=`
+      varying vec2 surface;
+      uniform float grainStrength;
+      float speck(vec2 p) {
+        vec3 q=fract(vec3(p.xyx)*.1031);
+        q+=dot(q,q.yzx+33.33);
+        return fract((q.x+q.y)*q.z);
+      }
+    `+shader.fragmentShader.replace('#include <color_fragment>',`
+      #include <color_fragment>
+      float footprint=max(length(dFdx(surface)),length(dFdy(surface)));
+      float detail=(speck(floor(surface*4.))-.5)*(1.-smoothstep(.07,.25,footprint));
+      float drift=sin(surface.x*.47+surface.y*.24)*sin(surface.x*.28-surface.y*.59);
+      diffuseColor.rgb*=1.+grainStrength*(detail+drift*.19*(1.-smoothstep(.35,1.4,footprint)));
+    `);
+  };
+  return material;
+}
+
+function riverMaterial() {
+  const material=new T.MeshStandardMaterial({roughness:.24,metalness:.12});
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader='varying vec2 surface;\n'+shader.vertexShader.replace('#include <begin_vertex>',worldSurface);
+    shader.fragmentShader='varying vec2 surface;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`
+      #include <normal_fragment_maps>
+      vec2 ripples=vec2(sin(surface.y*.49+sin(surface.x*.11)),sin(surface.y*1.03+surface.x*.35));
+      normal=normalize(normal+vec3(ripples*.052,0.));
+    `).replace('#include <opaque_fragment>',`
+      vec3 viewDirection=isOrthographic ? vec3(0.,0.,1.) : normalize(vViewPosition);
+      float reflection=pow(1.-max(0.,dot(normal,viewDirection)),3.);
+      outgoingLight+=diffuseColor.rgb*reflection*.18;
+      #include <opaque_fragment>
+    `);
+  };
+  return material;
+}
+
+function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, driveways:Map<number,number[]>) {
   const rng = makeRng(w.seed + 413), random = () => rand(rng);
-  const grass = new T.MeshLambertMaterial(), field = new T.MeshLambertMaterial();
+  const grass = grain(new T.MeshLambertMaterial(),.15), field = grain(new T.MeshLambertMaterial(),.10);
   const floor = new T.Mesh(horizontal(), grass);
   floor.scale.set(12000, 1, 12000);
   floor.receiveShadow = true;
@@ -186,7 +237,9 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry) {
       if (p.kind==='house') {
         const side = garage ? dir : random() > .5 ? -1 : 1;
         const drive=garage ? len : 18;
-        paths.add(p.x+side*(garage?p.w*.31:8.8),curb-dir*drive/2,3.7,drive,.033,0xe3e2da);
+        const driveX=p.x+side*(garage?p.w*.31:8.8), driveZ=curb-dir*drive/2;
+        paths.add(driveX,driveZ,3.7,drive,.033,0xe3e2da);
+        if (drive>5) driveways.set(p.id,[driveX,driveZ,facing(p)]);
         prop('mailbox',p.x-side*3,p.door.z-dir*1.7,1,p.rot);
         tree(p.x-side*9,p.z+dir*4,1.03,.42);
         tree(p.x+random()*14-7,p.z-dir*15,1.14);
@@ -215,23 +268,26 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry) {
   }
   rails.bake(scene,new T.BoxGeometry(),new T.MeshLambertMaterial(),true);
   banks.bake(scene,horizontal(),new T.MeshLambertMaterial());
-  water.bake(scene,horizontal(),new T.MeshLambertMaterial());
-  paths.bake(scene, horizontal(), new T.MeshLambertMaterial({color:0xc6c3b8}));
-  roads.bake(scene, horizontal(), new T.MeshLambertMaterial());
+  water.bake(scene,horizontal(),riverMaterial());
+  paths.bake(scene, horizontal(), grain(new T.MeshLambertMaterial({color:0xc6c3b8}),.18));
+  roads.bake(scene, horizontal(), grain(new T.MeshLambertMaterial(),.20));
   furrows.bake(scene,horizontal(),field);
-  const light = new T.MeshBasicMaterial({color:0xffdf8a});
+  const light = new T.MeshBasicMaterial({color:0xffefd3});
   const bulbs = lamps.bake(scene,new T.BoxGeometry(),light);
   const halo = new T.ShaderMaterial({
     transparent:true, depthWrite:false, blending:T.AdditiveBlending,
     uniforms:{ power:{value:0} },
     vertexShader:'varying vec2 v; void main(){v=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}',
-    fragmentShader:'varying vec2 v; uniform float power; void main(){float a=max(0.,1.-length(v));gl_FragColor=vec4(1.,.71,.32,a*a*power);}',
+    fragmentShader:'varying vec2 v; uniform float power; void main(){float a=max(0.,1.-length(v));gl_FragColor=vec4(1.,.9,.74,a*a*power);}',
   });
-  pools.bake(scene,horizontal(),halo);
-  let lastCover=-1;
+  const glows=pools.bake(scene,horizontal(),halo);
+  let lastCover=-1, lastNear:boolean|undefined;
   return (cover:number, power:number, near:boolean) => {
-    for (const m of detailed) m.visible=near;
-    for (const m of simplified) m.visible=!near;
+    if (lastNear!==near) {
+      for (const m of detailed) m.visible=near;
+      for (const m of simplified) m.visible=!near;
+      lastNear=near;
+    }
     if (cover!==lastCover) {
       lastCover=cover;
       distantPine.color.setHex(0x386357).lerp(snow,cover*.36);
@@ -243,32 +299,107 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry) {
     grass.color.setHex(0xaba58b).lerp(snow,cover);
     field.color.setHex(0xb9a779).lerp(snow,cover);
     bulbs.visible = power > .15 && near;
-    halo.uniforms.power.value = power * .8;
+    glows.visible = power > .045;
+    halo.uniforms.power.value = power * .59;
   };
 }
 
 export function town(scene:T.Scene, w: WorldState) {
   const pineTree=treeGeometry('pine');
-  const terrain = landscape(scene,w,pineTree);
-  const windows = new T.MeshStandardMaterial({color:0x426378, emissive:0xffbb60, vertexColors:true});
+  const driveways=new Map<number,number[]>();
+  const terrain = landscape(scene,w,pineTree,driveways);
+  const windows = new T.MeshStandardMaterial({color:0x39596e,emissive:0xffb568,roughness:.22,metalness:.1,vertexColors:true});
+  const walls=new T.MeshLambertMaterial({vertexColors:true});
+  const roofs=new T.MeshLambertMaterial({vertexColors:true});
+  const amount={value:0}, powerUniform={value:0}, moodLens={value:false};
+  const mapWidth=256, mapSize={value:new T.Vector2(mapWidth,1)};
+  const structureState={value:new T.DataTexture(new Uint8Array(mapWidth*4),mapWidth,1)};
+  const low={value:moodColor(new T.Color(),-1)}, middle={value:moodColor(new T.Color(),0)}, high={value:moodColor(new T.Color(),1)};
+  let awake=new Uint16Array(mapWidth), indoors=new Uint16Array(mapWidth), mood=new Float32Array(mapWidth);
+  const placeGLSL=`
+    attribute vec2 placePane;
+    uniform sampler2D structureState;
+    uniform vec2 structureStateSize;
+    vec4 readPlace() {
+      float id=placePane.x;
+      vec2 texel=vec2(mod(id,structureStateSize.x),floor(id/structureStateSize.x));
+      return texture2D(structureState,(texel+.5)/structureStateSize);
+    }
+  `;
+  function placeUniforms(shader:Parameters<T.Material['onBeforeCompile']>[0]) {
+    shader.uniforms.structureState=structureState;
+    shader.uniforms.structureStateSize=mapSize;
+  }
   windows.onBeforeCompile=shader=>{
-    // vColor stores occupancy, never a daylight tint.
-    shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>','').replace('#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.rgb;');
+    placeUniforms(shader);
+    shader.uniforms.windowPower=powerUniform;
+    shader.vertexShader=placeGLSL+`uniform float windowPower; varying float litPane;\n`+
+      shader.vertexShader.replace('#include <begin_vertex>',`
+        #include <begin_vertex>
+        litPane=0.;
+        if(windowPower>.025) {
+          float occupied=readPlace().r;
+          litPane=smoothstep(placePane.y-.035,placePane.y+.035,occupied)*windowPower;
+        }
+      `);
+    shader.fragmentShader='varying float litPane;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',`
+      #include <emissivemap_fragment>
+      totalEmissiveRadiance*=litPane;
+    `);
   };
-  const roofs = new T.MeshLambertMaterial({vertexColors:true});
-  const amount = {value:0};
-  roofs.onBeforeCompile = shader => {
+  function buildingShader(shader:Parameters<T.Material['onBeforeCompile']>[0], roof:boolean) {
+    placeUniforms(shader);
+    shader.uniforms.moodLens=moodLens;
+    shader.uniforms.moodLow=low;
+    shader.uniforms.moodMid=middle;
+    shader.uniforms.moodHigh=high;
     shader.uniforms.cover = amount;
-    shader.fragmentShader = 'uniform float cover;\n' + shader.fragmentShader.replace('#include <color_fragment>',
+    shader.vertexShader=placeGLSL+`uniform bool moodLens; varying vec2 placeMood;\n`+
+      shader.vertexShader.replace('#include <begin_vertex>',`
+        #include <begin_vertex>
+        placeMood=moodLens ? readPlace().gb : vec2(0.);
+      `);
+    shader.fragmentShader=`
+      uniform vec3 moodLow,moodMid,moodHigh;
+      uniform float cover;
+      varying vec2 placeMood;
+    `+shader.fragmentShader.replace('#include <opaque_fragment>',`
+      if(placeMood.y>.5) {
+        float mood=placeMood.x*2.-1.;
+        vec3 lens=mix(moodMid,mood<0. ? moodLow : moodHigh,abs(mood));
+        outgoingLight=outgoingLight*.32+lens*(.31+min(.66,dot(outgoingLight,vec3(.19,.64,.17)))*.59);
+      }
+      #include <opaque_fragment>
+    `);
+    if (roof) shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
       '#include <color_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.97,1.),cover);');
-  };
+  }
+  walls.onBeforeCompile=shader=>buildingShader(shader,false);
+  roofs.onBeforeCompile=shader=>buildingShader(shader,true);
+  const parkingCap=256;
+  const parked=new Crowd(scene,carGeometry(),parkingCap);
+  const parkedContact=contactShadows(scene,parkingCap);
+  parkedContact.mesh.renderOrder=-1;
+  let parking:Place[]=[];
+  const parkingCounts=new Map<number,number>();
   const built = new Set<number>();
   // Share templates for recurring residential styles. Bake static geometry by district
   // so zoomed-in views can cull most of the city without one draw call per house.
   const kit=new Map<string,T.Group>();
   const initialParks=new Set(w.places.filter(p=>!p.vacantLot && p.kind==='park').map(p=>p.id));
   function sync() {
+    const height=2**Math.ceil(Math.log2(Math.max(1,w.places.length/mapWidth)));
+    if (height>mapSize.value.y) {
+      structureState.value.dispose();
+      structureState.value=new T.DataTexture(new Uint8Array(mapWidth*height*4),mapWidth,height);
+      mapSize.value.y=height;
+      awake=new Uint16Array(mapWidth*height);
+      indoors=new Uint16Array(mapWidth*height);
+      mood=new Float32Array(mapWidth*height);
+    }
+    parking=w.places.filter(p=>!p.vacantLot && !p.outdoor && (p.kind!=='house' || driveways.has(p.id)))
+      .sort((a,b)=>a.seed-b.seed);
+    parkingCounts.clear();
     const cells=new Map<string,T.BufferGeometry[][]>();
     for (const p of w.places) {
       if (p.vacantLot || built.has(p.id)) continue;
@@ -299,14 +430,16 @@ export function town(scene:T.Scene, w: WorldState) {
       }
       for (const part of group.children as T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>[]) {
         const g=part.geometry.clone().scale(p.w/width,1,p.d/depth).rotateY(facing(p)).translate(p.x,0,p.z);
+        const panes=new Float32Array(g.attributes.position.count*2);
+        for (let j=0;j<panes.length;j+=2) panes[j]=p.id;
+        g.setAttribute('placePane',new T.BufferAttribute(panes,2));
         if (part.material===group.userData.windowMaterial) {
-          // Keep a stable mixture of lit and dark panes instead of lighting entire façades.
-          const rng=makeRng(p.seed), colors=g.attributes.color;
-          const occupancy=p.kind==='house' || p.kind==='apartment' ? .72 : .47;
+          // A stable threshold keeps individual rooms from flickering between ticks.
+          const rng=makeRng(p.seed);
           let start=0;
           for (const size of part.userData.paneSizes) {
-            const light=rand(rng)<occupancy ? .6+rand(rng)*.55 : .045;
-            for (let j=start;j<start+size;j++) colors.setXYZ(j,light,light,light);
+            const threshold=.035+rand(rng)*.95;
+            for (let j=start;j<start+size;j++) panes[j*2+1]=threshold;
             start+=size;
           }
           parts[1].push(g);
@@ -316,7 +449,8 @@ export function town(scene:T.Scene, w: WorldState) {
       }
     }
     for (const parts of cells.values()) {
-      for (const [i,material] of [vertex,windows,roofs].entries()) {
+      for (const [i,material] of [walls,windows,roofs].entries()) {
+        if (!parts[i].length) continue;
         const mesh=new T.Mesh(mergeGeometries(parts[i]),material);
         mesh.castShadow=material!==windows; mesh.receiveShadow=true;
         scene.add(mesh);
@@ -325,13 +459,61 @@ export function town(scene:T.Scene, w: WorldState) {
     }
   }
   sync();
+  function residents() {
+    awake.fill(0); indoors.fill(0); mood.fill(0);
+    for (const p of w.people) {
+      if (!p.alive || p.mode!=='at' || p.activity==='shovel') continue;
+      if (p.activity!=='sleep') awake[p.placeId]++;
+      indoors[p.placeId]++;
+      mood[p.placeId]+=p.mood;
+    }
+    const data=structureState.value.image.data as Uint8Array;
+    for (const p of w.places) {
+      const index=p.id*4, home=p.kind==='house' || p.kind==='apartment';
+      const target=home ? Math.max(3,p.units*1.55) : Math.max(5,p.capacity*.45);
+      const activity=home ? .035+awake[p.id]/target*.82 :
+        isOpen(w,p,w.t) ? Math.sqrt(p.occ/target)*.84 : Math.min(.19,p.occ/target*.55);
+      data[index]=p.occ>0 ? Math.min(1,activity)*255 : 0;
+      data[index+1]=(1+T.MathUtils.clamp(mood[p.id]/Math.max(1,indoors[p.id]),-1,1))*127.5;
+      data[index+2]=indoors[p.id]>0 ? 255 : 0;
+    }
+    structureState.value.needsUpdate=true;
+    const changed=parking.some(p=>parkingCounts.get(p.id)!==parkingCount(p));
+    if (changed) parkCars();
+  }
+  function parkingCount(p:Place) {
+    if (p.kind==='house') return p.occ>=2 ? 1 : 0;
+    return Math.min(3,Math.floor((p.occ+1)/4));
+  }
+  function parkCars() {
+    parked.mesh.count=parkedContact.mesh.count=0;
+    for (const p of parking) {
+      const count=parkingCount(p);
+      parkingCounts.set(p.id,count);
+      if (!count || parked.mesh.count>=parkingCap) continue;
+      const driveway=driveways.get(p.id);
+      const rot=facing(p), forward=Math.cos(rot), curb=(p.roadPt.z-p.z)*forward-ROAD_HALF;
+      for (let i=0;i<count && parked.mesh.count<parkingCap;i++) {
+        const x=driveway?.[0] ?? p.x+(p.seed&1 ? 1 : -1)*(p.w*.5+2.4);
+        const z=driveway?.[1] ?? p.z+forward*(Math.min(p.d*.39,curb-4)-i*5.1);
+        parked.put(x,.12,z,rot,1,carColor(p.seed+i));
+        parkedContact.put(x,.15,z,rot,2.65,undefined,5.25);
+      }
+    }
+    parked.flush();
+    parkedContact.flush();
+  }
   return {
     sync,
+    residents,
+    mood(enabled:boolean) { moodLens.value=enabled; },
     update(depth:number, power:number,near:boolean) {
       const cover = 1 - Math.exp(-depth / 3.8);
       terrain(cover, power,near);
       amount.value = cover * .8;
-      windows.emissiveIntensity = power * 1.65;
+      powerUniform.value=power;
+      windows.emissiveIntensity=2.15;
+      parkedContact.mesh.visible=near;
     },
     pick(ray:T.Ray) {
       const box = new T.Box3(), hit = new T.Vector3();

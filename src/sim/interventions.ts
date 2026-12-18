@@ -114,13 +114,17 @@ export function startEvent(w: WorldState, kind: EventKind, o: EventOpts = {}): T
       const plants = pl ? [pl] : w.places.filter((p) => p.kind === 'factory' && !p.vacantLot);
       let total = 0;
       for (const fac of plants) {
-        // the plant shrinks first, so the cut positions are gone rather than reopened at the job board
-        fac.staff *= 1 - 0.4 * Math.min(2, mag);
-        fac.capacity = Math.round(VENUES[fac.kind].cap * Math.max(1, fac.staff));
-        for (const s of JOBS[fac.kind] ?? []) {
-          const holders = shuffle(w.rng, alive(w).filter((p) => p.job && p.job.placeId === fac.id && p.job.role === s.role));
-          for (const p of holders.slice(slotsFor(s, fac.staff))) { fire(w, p); total++; }
+        // Cut from actual payroll across roles, then retire the lost slots. Rounding each
+        // role separately used to exempt every one-person department in small runs.
+        const holders = shuffle(w.rng, w.people.filter(p => p.alive && p.job?.placeId === fac.id && !p.job.remote));
+        const cut = Math.round(holders.length * 0.4 * Math.min(2, mag));
+        fac.positions = {};
+        for (const p of holders.slice(cut)) {
+          const role = p.job!.role;
+          fac.positions[role] = (fac.positions[role] ?? 0) + 1;
         }
+        for (const p of holders.slice(0, cut)) fire(w, p);
+        total += cut;
       }
       post(w, '📉', pl ? `${pl.name} lays off ${total}` : `Factories lay off ${total}`, -1, undefined, pl ? pl.id : undefined);
       break;
@@ -154,24 +158,72 @@ export function openings(w: WorldState): { place: Place; spec: JobSpec }[] {
   for (const pl of w.places) {
     if (pl.vacantLot) continue;
     for (const s of JOBS[pl.kind] ?? []) {
-      const free = slotsFor(s, pl.staff) - (have.get(`${pl.id}|${s.role}`) ?? 0);
+      const free = positions(pl, s) - (have.get(`${pl.id}|${s.role}`) ?? 0);
       for (let i = 0; i < free; i++) out.push({ place: pl, spec: s });
     }
   }
   return out;
 }
 
+function positions(pl: Place, spec: JobSpec) {
+  return pl.positions ? pl.positions[spec.role] ?? 0 : slotsFor(spec, pl.staff);
+}
+
+// BLS JOLTS (2025): openings, quits and hires are distinct flows. The monthly quit
+// scale is approximate. Stress weighting and vacancy growth are simulation estimates.
+export function labourMarket(w: WorldState) {
+  const workers: Person[] = [];
+  let seekers = 0;
+  for (const p of w.people) {
+    if (!p.alive) continue;
+    if (!p.job) {
+      if (p.unemployedSince === -1000 || p.unemployedSince >= 0) seekers++;
+      continue;
+    }
+    if (p.job.remote) continue;
+    if (p.activity !== 'work' && p.age < 65 && chance(w.rng, (0.01 + p.job.stress * 0.02 + p.stress * 0.02) / 30)) {
+      // A quit leaves the position open for a replacement, unlike a layoff.
+      remember(w, p, '🚪', `quit my job at ${w.places[p.job.placeId].name}`, -0.1, 3 * DAY);
+      p.job = null; p.unemployedSince = p.quitAt = w.t; w.counters.quits++; seekers++;
+    } else workers.push(p);
+  }
+  // Expand toward unmet demand gradually, including after a plant downsizes.
+  const gap = seekers - openings(w).length;
+  if (!workers.length || gap <= 0) return;
+  const growth = gap / 90;
+  const n = Math.floor(growth) + Number(chance(w.rng, growth % 1));
+  for (let i = 0; i < n; i++) {
+    const job = pick(w.rng, workers).job!;
+    const pl = w.places[job.placeId], specs = JOBS[pl.kind]!;
+    if (!pl.positions) pl.positions = Object.fromEntries(specs.map(s => [s.role, slotsFor(s, pl.staff)]));
+    pl.positions[job.role]++;
+    w.counters.expansions++;
+  }
+}
+
 export function tryHire(w: WorldState, p: Person): boolean {
-  const ops = openings(w).filter((o) => p.age >= (o.spec.minAge ?? 18));
+  if (p.job || !p.alive || p.age < 18 || (p.unemployedSince < 0 && p.unemployedSince !== -1000)) return false;
+  // Rajkumar et al. (2022): moderately weak ties can transmit job leads.
+  // A referral needs an actual vacancy at the contact's employer. Odds are estimates.
+  const leads = new Map<number, number>();
+  for (const [id, r] of p.rels) {
+    const q = w.people[id];
+    if (q.alive && q.job && !q.job.remote && !r.kin && r.aff > 0 && r.fam >= 0.15 && r.fam < 0.75) leads.set(q.job.placeId, id);
+  }
+  const ops = openings(w).filter(o => p.age >= (o.spec.minAge ?? 18));
   if (!ops.length) return false;
-  // finding work takes months: about a quarter of the unemployed find a job each month (CPS labour-force flows).
-  // Calibrated per job-board visit; conscientious people search harder and get hired a bit faster.
-  if (!chance(w.rng, 0.012 + p.traits.C * 0.02)) return false;
-  const o = pick(w.rng, ops);
+  const referred = ops.filter(o => leads.has(o.place.id));
+  const referral = referred.length > 0 && chance(w.rng, 0.06);
+  if (!referral && !chance(w.rng, 0.025 + p.traits.C * 0.03)) return false;
+  const o = pick(w.rng, referral ? referred : ops);
+  p.referredBy = referral ? leads.get(o.place.id) : undefined;
+  if (referral) w.counters.referrals++;
+  w.counters.hires++;
   p.job = makeJob(o.place, o.spec, w.rng);
   p.unemployedSince = -1;
   p.stress = clamp(p.stress - 0.2);
-  remember(w, p, '🎉', `hired at ${o.place.name}`, 0.8, 7 * DAY);
+  const via = p.referredBy === undefined ? '' : ` through ${w.people[p.referredBy].first}`;
+  remember(w, p, '🎉', `hired at ${o.place.name}${via}`, 0.8, 7 * DAY);
   post(w, '🤝', `${p.first} ${p.last} hired at ${o.place.name}`, 1, p.id, o.place.id);
   return true;
 }
@@ -198,16 +250,16 @@ export interface GroupPreset {
   shift: Partial<PersonOpts>; types: number[]; money: [number, number]; remote: number;
 }
 export const GROUP_PRESETS: GroupPreset[] = [
-  { key: 'newcomers', name: 'Newcomer families', icon: '🧳', color: 0xf59e0b, desc: 'immigrant families, new language, strong faith',
-    shift: { religShift: 0.3, ideoShift: 0.1, traitShift: { C: 0.3, A: 0.2 } }, types: [0, 5, 60, 10, 5, 20], money: [100, 1500], remote: 0 },
-  { key: 'remote', name: 'Remote workers', icon: '💻', color: 0x22d3ee, desc: 'young, well-paid, open-minded city transplants',
-    shift: { religShift: -0.3, ideoShift: -0.55, traitShift: { O: 0.8, E: 0.1 } }, types: [45, 30, 10, 0, 15, 0], money: [8000, 30000], remote: 0.9 },
-  { key: 'retirees', name: 'Retirees', icon: '🧓', color: 0xa78bfa, desc: 'older couples, settled, traditional',
-    shift: { religShift: 0.2, ideoShift: 0.4, traitShift: { C: 0.3, O: -0.3 } }, types: [30, 70, 0, 0, 0, 0], money: [20000, 80000], remote: 0 },
-  { key: 'faith', name: 'Faith community', icon: '🕊️', color: 0xfde68a, desc: 'tight-knit devout families',
-    shift: { religShift: 0.6, ideoShift: 0.5, traitShift: { A: 0.4, O: -0.4 } }, types: [5, 15, 70, 5, 0, 5], money: [500, 5000], remote: 0.1 },
-  { key: 'students', name: 'Students', icon: '🎓', color: 0x34d399, desc: 'broke, social, night owls',
-    shift: { religShift: -0.3, ideoShift: -0.4, traitShift: { E: 0.5, O: 0.4, C: -0.3 } }, types: [40, 5, 0, 0, 55, 0], money: [50, 900], remote: 0 },
+  { key: 'newcomers', name: 'Newcomer families', icon: '🧳', color: 0xf59e0b, desc: 'families arriving with limited savings',
+    shift: {}, types: [0, 5, 60, 10, 5, 20], money: [100, 1500], remote: 0 },
+  { key: 'remote', name: 'Remote workers', icon: '💻', color: 0x22d3ee, desc: 'mostly employed remotely',
+    shift: {}, types: [45, 30, 10, 0, 15, 0], money: [8000, 30000], remote: 0.9 },
+  { key: 'retirees', name: 'Retirees', icon: '🧓', color: 0xa78bfa, desc: 'older singles and couples',
+    shift: {}, types: [30, 70, 0, 0, 0, 0], money: [20000, 80000], remote: 0 },
+  { key: 'faith', name: 'Faith community', icon: '🕊️', color: 0xfde68a, desc: 'families sharing religious practice',
+    shift: { religShift: 0.6 }, types: [5, 15, 70, 5, 0, 5], money: [500, 5000], remote: 0.1 },
+  { key: 'students', name: 'Students', icon: '🎓', color: 0x34d399, desc: 'young adults with limited savings',
+    shift: {}, types: [40, 5, 0, 0, 55, 0], money: [50, 900], remote: 0 },
 ];
 
 function freeDwellings(w: WorldState): Place[] {

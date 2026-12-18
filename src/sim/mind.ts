@@ -90,11 +90,20 @@ export function updateMood(w: WorldState, p: Person, dtMin: number) {
   const needs = (N.energy * 0.8 + N.hunger + N.social * (0.6 + p.traits.E * 0.6) + N.fun + N.hygiene * 0.5) / (4.3 + p.traits.E * 0.6);
   const low = Math.min(N.energy, N.hunger, N.social, N.fun);
   const baseline = 0.15 - (p.traits.N - 0.5) * 0.5 + (p.traits.E - 0.5) * 0.2;
-  let target = baseline + (needs - 0.55) * 1.4 - (low < 0.15 ? 0.35 : 0) + memoryMood(w, p) * 0.7 - p.stress * 0.7 - p.fear * 0.6;
-  if (p.sickUntil > w.t && (p.infected < 0 || w.t - p.infected >= 1440)) target -= 0.35;
-  if (p.money < 100 && p.age >= 18) target -= 0.2;
-  // asleep: bodily needs don't register; mood settles toward temperament + memories (sleep resets mood a little)
-  if (p.activity === 'sleep' && p.mode === 'at') target = baseline + memoryMood(w, p) * 0.7 - p.stress * 0.5;
+  const sick = p.sickUntil > w.t && (p.infected < 0 || w.t - p.infected >= 1440);
+  const asleep = p.activity === 'sleep' && p.mode === 'at';
+  // each part is kept so the person panel can show what pushes mood up or down
+  const parts: Record<string, number> = asleep
+    // asleep: bodily needs don't register; mood settles toward temperament + memories (sleep resets mood a little)
+    ? { temperament: baseline, memories: memoryMood(w, p) * 0.7, stress: -p.stress * 0.5 }
+    : {
+      temperament: baseline, needs: (needs - 0.55) * 1.4, lowNeed: low < 0.15 ? -0.35 : 0, memories: memoryMood(w, p) * 0.7,
+      stress: -p.stress * 0.7, fear: -p.fear * 0.6, illness: sick ? -0.35 : 0, money: p.money < 100 && p.age >= 18 ? -0.2 : 0,
+    };
+  let target = 0;
+  for (const k in parts) target += parts[k];
+  if (Math.abs(target) > 1) parts.limit = Math.sign(target) - target; // mood can't pass ±1: the excess is shown, so the parts still sum
+  if (p.why) p.why.mood = parts; else p.why = { mood: parts, t: -1, kind: 'duty', act: p.activity, options: [] };
   // social contagion happens in social.ts; here only a gentle drift (~2h time-constant)
   p.mood += (clamp(target, -1, 1) - p.mood) * (1 - Math.exp(-dtMin / 120));
   p.fear = Math.max(0, p.fear - dtMin * 0.002);

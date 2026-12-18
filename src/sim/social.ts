@@ -2,8 +2,9 @@
 // mood contagion, romance → dates → couples, conflicts, and flu transmission.
 import { DAY, minuteOfDay } from './calendar.ts';
 import { chance, clamp, gauss, pairHash, pick, range } from './rng.ts';
-import { isOpen } from './brain.ts';
+import { isOpen, shiftOn } from './brain.ts';
 import { makeAware, post, remember } from './mind.ts';
+import { learnCompanion } from './experience.ts';
 import { link } from './population.ts';
 import type { Person, Place, Rel, WorldState } from './types.ts';
 
@@ -21,19 +22,35 @@ const ageOk = (a: Person, b: Person) => { const lo = Math.min(a.age, b.age), hi 
 const chemistry = (a: Person, b: Person) => pairHash(a.id, b.id, 7);
 
 /** How pleasant an interaction between a and b is (−1..1). Homophily + agreeableness + in/out-group. */
-function valence(w: WorldState, a: Person, b: Person): number {
+function valence(w: WorldState, a: Person, b: Person, r?: Rel): number {
   const ideo = Math.abs(a.ideology - b.ideology);
   const age = Math.abs(a.age - b.age) / 40;
   let v = 0.25 + (a.traits.A + b.traits.A - 1) * 0.45 - ideo * 0.35 - age * 0.25 + (chemistry(a, b) - 0.5) * 0.5;
   if (a.group !== b.group) v -= w.outgroupBias * (1 - a.traits.O) * 0.6;
   v -= (a.stress + b.stress) * 0.15;
   v += (a.mood + b.mood) * 0.12;
+  // sentiment override (Weiss 1980): how you feel about someone colours how each exchange with them feels
+  if (r) v += r.aff * 0.3;
+  // family: routine exchanges with kin are mostly cooperative (attachment and commitment); conflict still happens under stress
+  if (r?.kin) v += 0.3;
   return clamp(v + gauss(w.rng) * 0.25, -1, 1);
+}
+
+// Hawkley & Cacioppo (2010): belonging is subjective. Strangers offer little reassurance,
+// and lonely people are more vigilant for rejection. Response sizes below are estimates.
+function belonging(p: Person, r: Rel, v: number, intensity: number) {
+  const close = r.fam * Math.max(0, r.aff);
+  const wary = Math.max(0, 0.4 - p.needs.social) * p.traits.N * (1 - close);
+  const felt = v - wary * 0.5;
+  learnCompanion(r, felt);
+  const gain = felt < -0.3 ? -0.02 * (1 + wary) : 0.003 + 0.17 * close;
+  p.needs.social = clamp(p.needs.social + gain * intensity);
 }
 
 export function interact(w: WorldState, a: Person, b: Person, intensity = 1) {
   const ra = relOf(w, a, b), rb = relOf(w, b, a);
-  const v = valence(w, a, b);
+  const v = valence(w, a, b, ra);
+  belonging(a, ra, v, intensity); belonging(b, rb, v, intensity);
   const famGain = 0.035 * intensity * (1 - ra.fam);
   ra.fam += famGain; rb.fam += famGain;
   // mere-exposure effect: familiarity alone nudges liking up a little
@@ -41,8 +58,6 @@ export function interact(w: WorldState, a: Person, b: Person, intensity = 1) {
   rb.aff = clamp(rb.aff + (v * 0.05 + 0.006) * intensity, -1, 1);
   ra.last = rb.last = w.t;
   w.counters.convos++;
-  const sg = 0.05 * intensity * (v > -0.3 ? 1 : -0.5);
-  a.needs.social = clamp(a.needs.social + sg); b.needs.social = clamp(b.needs.social + sg);
   // emotional contagion (Fowler & Christakis): mood drifts toward each other, stronger for close ties
   const k = 0.04 * intensity * (0.5 + Math.max(0, ra.aff));
   const ma = a.mood, mb = b.mood;
@@ -51,10 +66,12 @@ export function interact(w: WorldState, a: Person, b: Person, intensity = 1) {
   // conflict
   // conflict: most unpleasant exchanges are just awkward; a real argument is rarer (NSDE: arguments on ~10% of days)
   if (v < -0.55 && chance(w.rng, 0.02 + (a.traits.N + b.traits.N) * 0.03 + (a.stress + b.stress) * 0.03)) {
+    const wasHostile = ra.aff < -0.4;
     ra.aff = clamp(ra.aff - 0.12, -1, 1); rb.aff = clamp(rb.aff - 0.12, -1, 1);
     a.stress = clamp(a.stress + 0.05); b.stress = clamp(b.stress + 0.05);
     remember(w, a, '😤', `argued with ${b.first}`, -0.3, 1440); remember(w, b, '😤', `argued with ${a.first}`, -0.3, 1440);
-    if (ra.aff < -0.4 && ra.fam > 0.3 && chance(w.rng, 0.15)) post(w, '😠', `${a.first} ${a.last} & ${b.first} ${b.last} fell out`, -1, a.id);
+    // a family row stays private (a memory, above); the town hears only about friends falling out
+    if (!ra.kin && a.household !== b.household && !wasHostile && ra.aff < -0.4 && ra.fam > 0.3 && chance(w.rng, 0.3)) post(w, '😠', `${a.first} ${a.last} & ${b.first} ${b.last} fell out`, -1, a.id);
   }
   gossip(w, a, b); gossip(w, b, a);
   romance(w, a, b, ra, rb);
@@ -94,23 +111,37 @@ function romance(w: WorldState, a: Person, b: Person, ra: Rel, rb: Rel) {
   if (ra.rom > 0.4 && ra.aff > 0.3 && chance(w.rng, 0.08 + a.traits.E * 0.15)) askOut(w, a, b, rb);
 }
 
+const DATE_VENUES = ['restaurant', 'cafe', 'bar', 'diner', 'cinema'];
+const DATE_DUR = 100;
+
+/** The first 19:00 from `day` on (within a week) when neither has a shift near the date and a venue is open; prefers `prefer`. */
+function dateSlot(w: WorldState, a: Person, b: Person, day: number, prefer?: Place): { t: number; place: Place } | null {
+  for (let d = day; d < day + 7; d++) {
+    const t = d * DAY + 19 * 60;
+    const clash = [a, b].some((p) => [d - 1, d].some((dd) => { const s = shiftOn(w, p, dd); return !!s && s.t0 < t + DATE_DUR + 60 && s.t1 > t - 60; }));
+    if (clash) continue;
+    const ok = (v: Place) => isOpen(w, v, t) && isOpen(w, v, t + DATE_DUR - 10);
+    if (prefer && ok(prefer)) return { t, place: prefer };
+    const open = w.places.filter((v) => DATE_VENUES.includes(v.kind) && ok(v));
+    if (open.length) return { t, place: pick(w.rng, open) };
+  }
+  return null;
+}
+
 function askOut(w: WorldState, a: Person, b: Person, rb: Rel) {
   if (w.appts.some((x) => !x.done && x.kind === 'date' && (x.people.includes(a.id) || x.people.includes(b.id)))) return;
   const yes = rb.rom > 0.25 || (rb.aff > 0.45 && attracted(b, a) && chance(w.rng, 0.4));
   if (!yes) {
-    remember(w, a, '💔', `${b.first} said no`, -0.45, 2 * DAY);
+    remember(w, a, '💔', `${b.first} said no`, -0.45 - Math.max(0, 0.4 - a.needs.social) * a.traits.N, 2 * DAY);
     a.rels.get(b.id)!.rom *= 0.4;
     a.thought = 'ouch 💔';
     return;
   }
   // date tomorrow (or tonight if early): dinner at the restaurant, else café, else the bar
-  const venues = w.places.filter((p) => ['restaurant', 'cafe', 'bar', 'diner', 'cinema'].includes(p.kind));
-  const day = Math.floor(w.t / DAY) + (minuteOfDay(w.t) > 15 * 60 ? 1 : 0);
-  const slot = day * DAY + 19 * 60;
-  const pl = venues.filter((v) => isOpen(w, v, slot) && isOpen(w, v, slot + 90));
-  if (!pl.length) return;
-  const place = pick(w.rng, pl);
-  w.appts.push({ id: w.counters.appts++, t: slot, placeId: place.id, people: [a.id, b.id], kind: 'date', dur: 100, done: false });
+  // the first evening both are off work (dates aren't booked over a shift)
+  const slot = dateSlot(w, a, b, Math.floor(w.t / DAY) + (minuteOfDay(w.t) > 15 * 60 ? 1 : 0));
+  if (!slot) return;
+  w.appts.push({ id: w.counters.appts++, t: slot.t, placeId: slot.place.id, people: [a.id, b.id], kind: 'date', dur: DATE_DUR, done: false });
   a.thought = `date with ${b.first} 😊`; b.thought = `date with ${a.first} 😳`;
 }
 
@@ -123,10 +154,25 @@ export function finishAppt(w: WorldState, apptId: number) {
   if (ap.kind !== 'date' || ap.people.length !== 2) return;
   const [a, b] = ap.people.map((i) => w.people[i]);
   const ra = relOf(w, a, b), rb = relOf(w, b, a);
+  const endDating = () => {
+    if (ra.dating || rb.dating) post(w, '💔', `${a.first} & ${b.first} broke up`, -1, a.id);
+    ra.dating = rb.dating = false;
+    ra.dates = rb.dates = 0;
+    ra.rom *= 0.3; rb.rom *= 0.3;
+  };
   if (present.length < 2) { // stood up
     const flake = present[0] ? (present[0].id === a.id ? b : a) : a;
     const waited = flake.id === a.id ? b : a;
-    if (present.length) { remember(w, waited, '😞', `${flake.first} didn't show`, -0.5, 2 * DAY); waited.rels.get(flake.id)!.aff -= 0.25; }
+    // kept away by work or illness: a rain check, not a rejection
+    const shift = shiftOn(w, flake, Math.floor(ap.t / DAY));
+    if ((shift && shift.t0 < ap.t + ap.dur && shift.t1 > ap.t) || flake.activity === 'work' || flake.sickUntil > ap.t) {
+      if (present.length) remember(w, waited, '🗓️', `${flake.first} had to cancel`, -0.1, DAY);
+      const again = dateSlot(w, a, b, Math.floor(w.t / DAY) + 1, w.places[ap.placeId]);
+      if (again) w.appts.push({ id: w.counters.appts++, t: again.t, placeId: again.place.id, people: [a.id, b.id], kind: 'date', dur: DATE_DUR, done: false });
+      return;
+    }
+    if (present.length) { remember(w, waited, '😞', `${flake.first} didn't show`, -0.5, 2 * DAY); waited.rels.get(flake.id)!.aff = clamp(waited.rels.get(flake.id)!.aff - 0.25, -1, 1); }
+    endDating();
     return;
   }
   w.counters.dates++;
@@ -141,11 +187,31 @@ export function finishAppt(w: WorldState, apptId: number) {
       post(w, '💕', `${a.first} & ${b.first} are a couple`, 1, a.id);
     } else if (ra.dates === 1) post(w, '🌹', `${a.first} & ${b.first} went on a first date`, 1, a.id);
     // schedule another
-    const pl = w.places[ap.placeId];
-    w.appts.push({ id: w.counters.appts++, t: (Math.floor(ap.t / DAY) + Math.floor(range(w.rng, 2, 6))) * DAY + 19 * 60, placeId: pl.id, people: [a.id, b.id], kind: 'date', dur: 100, done: false });
+    const next = dateSlot(w, a, b, Math.floor(ap.t / DAY) + Math.floor(range(w.rng, 2, 6)), w.places[ap.placeId]);
+    if (next) w.appts.push({ id: w.counters.appts++, t: next.t, placeId: next.place.id, people: [a.id, b.id], kind: 'date', dur: DATE_DUR, done: false });
   } else {
-    ra.rom *= 0.3; rb.rom *= 0.3;
+    endDating();
     remember(w, a, '😐', `awkward date with ${b.first}`, -0.2, DAY); remember(w, b, '😐', `awkward date with ${a.first}`, -0.2, DAY);
+  }
+}
+
+// Saramäki et al. (2014): finite attention is concentrated on a few contacts.
+// One conversation per person per tick. Unmaintained non-kin ties fade daily
+// after a grace period. Decay and pruning thresholds are simulation estimates.
+// Families repair after rows (attachment and commitment; Gottman's repair attempts): each day a kin tie
+// recovers 5% of the way toward its attachment baseline. Baselines and rate are simulation estimates.
+const KIN_BASE: Record<NonNullable<Rel['kin']>, number> = { spouse: 0.55, partner: 0.5, parent: 0.6, child: 0.6, sibling: 0.35 };
+
+export function fadeTies(w: WorldState) {
+  for (const p of w.people) for (const [id, r] of p.rels) {
+    if (r.kin) { r.aff += (KIN_BASE[r.kin] - r.aff) * 0.05; continue; }
+    if (r.dating || w.t - r.last < 7 * DAY) continue;
+    r.fam *= 0.98; r.aff *= 0.98; r.rom *= 0.95;
+    if (r.reward) r.reward *= 0.98;
+    if (r.fam < 0.08 && Math.abs(r.aff) < 0.1 && w.t - r.last > 14 * DAY) {
+      p.rels.delete(id);
+      w.people[id].rels.delete(p.id);
+    }
   }
 }
 
@@ -158,18 +224,29 @@ export function socialTick(w: WorldState) {
     const key = p.placeId === p.home ? -1 - p.household : p.activity === 'visit' && p.hostHh >= 0 ? -1 - p.hostHh : p.placeId;
     let arr = byRoom.get(key); if (!arr) byRoom.set(key, arr = []); arr.push(p);
   }
+  const busy = new Uint8Array(w.people.length);
   for (const ps of byRoom.values()) {
     if (ps.length < 2) continue;
     const pl = w.places[ps[0].placeId];
     const crowd = Math.min(ps.length, 30);
     for (const a of ps) {
+      if (busy[a.id]) continue;
       const chatty = (0.15 + a.traits.E * 0.45 + (1 - a.needs.social) * 0.3) * activityChat(a.activity) * (screenDamp(w, a));
       if (!chance(w.rng, chatty)) continue;
       // prefer people you know (but strangers sometimes)
       let b = pick(w.rng, ps);
       for (let k = 0; k < 2 && (b === a || !a.rels.has(b.id)); k++) b = pick(w.rng, ps);
-      if (b === a) continue;
-      if (!a.rels.has(b.id) && chance(w.rng, 0.5 - a.traits.E * 0.3)) continue; // shy
+      const group = a.outing;
+      if (group && chance(w.rng, 0.85)) {
+        const other = w.people[pick(w.rng, group)];
+        if (other.outing === group && other !== a && ps.includes(other)) b = other;
+      }
+      if (b === a || busy[b.id]) continue;
+      if (!a.rels.has(b.id)) {
+        if (group && b.outing === group && ps.includes(w.people[group[0]])) w.counters.introductions++;
+        else if (chance(w.rng, 0.5 - a.traits.E * 0.3)) continue;
+      }
+      busy[a.id] = busy[b.id] = 1;
       interact(w, a, b, pl.kind === 'house' || pl.kind === 'apartment' ? 0.7 : 1);
     }
     flu(w, ps, pl, crowd);
@@ -186,9 +263,7 @@ function flu(w: WorldState, ps: Person[], pl: Place, crowd: number) {
   const beta = (home ? 0.02 : 0.006 * Math.min(1, 8 / crowd) * 4) * contagious.length;
   for (const p of ps) {
     if (p.infected >= 0 || p.immuneUntil > w.t) continue;
-    let b = beta;
-    for (const id of p.adopted) if (w.topics[id]?.effect === 'health') b *= 0.5;
-    if (chance(w.rng, b)) {
+    if (chance(w.rng, beta)) {
       p.infected = w.t;
       p.sickUntil = w.t + DAY + range(w.rng, 3, 5) * DAY; // symptoms start ~1 day later (handled in world)
     }

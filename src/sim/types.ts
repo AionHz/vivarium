@@ -32,6 +32,7 @@ export interface Place {
   capacity: number;
   /** current occupant count (derived each tick) */
   occ: number;
+  customers?: number; // cumulative paid customer visits, excluding staff
   /** 0..1 public image; rumours move it */
   rep: number;
   closedUntil: number;
@@ -39,6 +40,7 @@ export interface Place {
   builtT: number;          // sim minute it appeared (for "new place" novelty)
   outdoor: boolean;
   vacantLot?: boolean;
+  positions?: Record<string, number>; // role headcounts after expansion, contraction or small-town calibration
   staff: number;           // job headcount multiplier (big offices / hospital)
   zone: 'D' | 'U' | 'S' | 'I' | 'R'; // downtown · urban · suburb · industrial · rural
   shoveledDay: number;     // last day the driveway was cleared
@@ -63,7 +65,17 @@ export interface Rel {
   kin?: 'spouse' | 'partner' | 'parent' | 'child' | 'sibling';
   dating?: boolean;
   dates?: number;
+  reward?: number; // expected valence of time together
   last: number;  // last interaction minute
+}
+
+/** Why a person feels and acts as they do. Written by the sim, read by the person panel (see src/sim/insight.ts). */
+export interface Why {
+  mood: Record<string, number>; // signed parts of the current mood target; they sum to the target before clamping
+  t: number;                     // minute of the last decision
+  kind: 'duty' | 'choice';       // duty: illness, work, school, sleep, kids, appointment… · choice: picked among free-time options
+  act: Activity;                 // what they decided
+  options: { act: Activity; place: number; p: number }[]; // for a choice: the top options and their chance, best first
 }
 
 export interface Memory { t: number; icon: string; text: string; v: number; half: number }
@@ -93,6 +105,8 @@ export interface Person {
   shirt: number; skin: number;
   rels: Map<number, Rel>;
   memories: Memory[];
+  learned: { activities: Partial<Record<Activity, number>>; places: Map<number, number> };
+  experience?: { t: number; mood: number; act: Activity; place: number };
   // movement / activity
   mode: Mode;
   activity: Activity;
@@ -106,7 +120,14 @@ export interface Person {
   sickUntil: number; infected: number; immuneUntil: number; // flu model: infected = minute infected or -1
   lateCount: number;
   lastMeal: number;
+  lastErrand: number;
+  lastExercise?: number;
+  exerciseTime?: number;
+  exerciseHabit: number;
   unemployedSince: number;
+  quitAt?: number; // minute of a voluntary quit; no unemployment benefit for that spell
+  lastSearch?: number;
+  referredBy?: number;
   thought: string;
   alive: boolean;
   pause: number;            // stopped (e.g. chatting on the street) until this minute
@@ -114,6 +135,10 @@ export interface Person {
   dog: number;              // animal id or -1
   lastWalk: number;
   adopted: number[];        // topic ids of products owned
+  outing?: number[]; // shared by people who agreed to go out together
+  regulars?: number[]; // last small group to try inviting back
+  why?: Why;
+  hist?: Float32Array;      // history ring, see insight.ts
 }
 
 export interface Appointment {
@@ -160,6 +185,7 @@ export interface FeedItem { t: number; icon: string; text: string; who?: number;
 export interface Sample {
   t: number; mood: number; stress: number; lonely: number; money: number; awake: number; outside: number;
   social: number; sick: number; topics: Record<number, number>; groups: number; crossGroup: number;
+  cohorts?: Record<string, number[]>; // per split in insight.ts COHORTS: [moodA, moodB, lonelyA, lonelyB]
 }
 
 export interface Group { id: number; name: string; color: number; icon: string }
@@ -169,6 +195,7 @@ export interface WorldState {
   rng: Rng;
   /** Separate stream for ambient life (animals), so it never shifts the people's random draws. */
   ambientRng: Rng;
+  weatherRng: Rng;
   /** Food stock 0..1 per household id. */
   pantry: number[];
   sitter: number[];          // by household: a babysitter is booked until this time
@@ -188,7 +215,8 @@ export interface WorldState {
   weatherPlan: { day: number; hiC: number; loC: number; snowFrom: number; snowTo: number; cloud: number; intensity: number }[];
   feed: FeedItem[];
   samples: Sample[];
-  counters: { appts: number; topics: number; events: number; animals: number; convos: number; dates: number; couples: number; births: number; builds: number };
+  hist: { n: number; t: number[] }; // per-person history ring: slots written so far, slot times (insight.ts)
+  counters: { appts: number; topics: number; events: number; animals: number; convos: number; quits: number; hires: number; referrals: number; expansions: number; introductions: number; reunions: number; dates: number; couples: number; births: number; builds: number };
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   woods: { x: number; z: number; w: number; d: number };
   river: { x: number; w: number; z0: number; z1: number };

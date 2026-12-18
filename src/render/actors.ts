@@ -1,4 +1,7 @@
 import * as T from 'three';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { ACTIVITY_COLOR } from '../sim/data.ts';
 import { isVisible } from '../sim/world.ts';
 import type { AnimalKind, Person, Rel, Vec2, WorldState } from '../sim/types.ts';
@@ -7,16 +10,39 @@ import { animalGeometry, carGeometry, personGeometry } from './assets.ts';
 export type Mode = 'activity' | 'mood' | 'group' | 'topic';
 export type Selection = { kind:'person' | 'place'; id:number } | null;
 export const romantic = (r:Rel) => r.dating || r.kin==='partner' || r.kin==='spouse' || r.rom>.5;
-export function closest(p:Person) {
+export function closest(p:Person, minFamiliarity=-Infinity) {
   const score = (r:Rel) => Math.abs(r.aff) + r.fam + (romantic(r) ? 1 : r.kin ? .35 : 0);
-  return [...p.rels].sort((a,b) => score(b[1])-score(a[1])).slice(0,5);
+  return [...p.rels].filter(([,r])=>r.fam>minFamiliarity).sort((a,b) => score(b[1])-score(a[1])).slice(0,5);
 }
 
 const mat = new T.MeshLambertMaterial({vertexColors:true});
 const model = new T.Object3D(), color = new T.Color();
-class Crowd {
+const negative=new T.Color(0xff3552), positive=new T.Color(0x13ed92);
+export const moodColor=(target:T.Color,mood:number)=>target.setHex(0xbfc7cf).lerp(mood<0 ? negative : positive,Math.min(1,Math.abs(mood)));
+const paints=[0xc5c9cc,0x262d36,0x364c63,0xb94740,0x66776f,0xc6b89e,0x627d93,0xe4e4e0];
+export const carColor=(id:number)=>paints[(Math.imul(id,1103515245)>>>16)%paints.length];
+
+export function contactShadows(scene:T.Scene, capacity:number) {
+  const material=new T.ShaderMaterial({
+    transparent:true,depthWrite:false,
+    vertexShader:`varying vec2 disc;
+      void main() {
+        disc=uv*2.-1.;
+        gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
+      }`,
+    fragmentShader:`varying vec2 disc;
+      void main() {
+        float shadow=1.-smoothstep(.12,1.,dot(disc,disc));
+        gl_FragColor=vec4(.035,.052,.075,shadow*.34);
+      }`,
+  });
+  return new Crowd(scene,new T.PlaneGeometry().rotateX(-Math.PI/2),capacity,material);
+}
+
+export class Crowd {
   mesh: T.InstancedMesh;
   private scene:T.Scene;
+  private stride?:T.InstancedBufferAttribute;
   constructor(scene:T.Scene, geometry:T.BufferGeometry, capacity:number, material:T.Material=mat) {
     this.scene=scene;
     this.mesh = new T.InstancedMesh(geometry,material,capacity);
@@ -25,7 +51,7 @@ class Crowd {
     scene.add(this.mesh);
     this.mesh.count=0;
   }
-  put(x:number, y:number, z:number, angle:number, scale:number, hex?:number) {
+  put(x:number, y:number, z:number, angle:number, scale:number, hex?:number, depth=scale, gait?:number) {
     const m=this.mesh, i=m.count;
     if (i===m.instanceMatrix.count) {
       const next=new Crowd(this.scene,m.geometry,i*2,m.material as T.Material);
@@ -37,15 +63,48 @@ class Crowd {
       next.mesh.count=i; this.mesh=next.mesh;
       this.scene.remove(m); m.dispose();
     }
-    model.position.set(x,y,z); model.rotation.y=angle; model.scale.setScalar(scale); model.updateMatrix();
+    model.position.set(x,y,z); model.rotation.y=angle; model.scale.set(scale,scale,depth); model.updateMatrix();
     this.mesh.setMatrixAt(i,model.matrix);
     if (hex!==undefined) this.mesh.setColorAt(i,color.setHex(hex));
+    if (gait!==undefined) {
+      if (!this.stride || this.stride.count<this.mesh.instanceMatrix.count) {
+        const next=new T.InstancedBufferAttribute(new Float32Array(this.mesh.instanceMatrix.count*2),2);
+        next.setUsage(T.DynamicDrawUsage);
+        if (this.stride) {
+          next.array.set(this.stride.array);
+          this.mesh.geometry.dispose();
+        }
+        this.stride=next;
+        this.mesh.geometry.setAttribute('gait',next);
+      }
+      this.stride.setXY(i,gait,gait<0 ? 0 : 1);
+    }
     this.mesh.count++;
   }
   flush() {
-    this.mesh.instanceMatrix.needsUpdate=true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate=true;
+    const {count,instanceMatrix,instanceColor}=this.mesh;
+    if (!count) return;
+    for (const attribute of [instanceMatrix,instanceColor,this.stride]) if (attribute) {
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(0,count*attribute.itemSize);
+      attribute.needsUpdate=true;
+    }
   }
+}
+
+function walkingMaterial() {
+  const material=mat.clone();
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader='attribute vec2 gait;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      float stride=sin(gait.x*4.7)*gait.y;
+      float leg=1.-smoothstep(.06,.8,position.y);
+      transformed.z += sign(position.x)*stride*leg*.25;
+      transformed.y += max(0.,sign(position.x)*stride)*leg*.11
+        + abs(stride)*(1.-leg)*.045;
+    `);
+  };
+  return material;
 }
 
 interface Pose extends Vec2 { fromX:number; fromZ:number; visible:boolean; driving:boolean; drawn:boolean; path?:number[]; start:number; end:number; heading:number }
@@ -86,7 +145,9 @@ function travel(pos:Pose,p:Person,alpha:number) {
 
 export function actors(scene:T.Scene,w:WorldState) {
   const capacity=Math.max(w.people.length,320);
-  const geo=personGeometry(), body=new Crowd(scene,geo.body,capacity), head=new Crowd(scene,geo.head,capacity);
+  const geo=personGeometry(), walking=walkingMaterial();
+  const body=new Crowd(scene,geo.body,capacity,walking), head=new Crowd(scene,geo.head,capacity,walking);
+  const contact=contactShadows(scene,capacity);
   const carPaint=new T.MeshLambertMaterial({vertexColors:true,emissive:0xffffff,emissiveIntensity:0});
   carPaint.onBeforeCompile=shader=>{
     shader.vertexShader='attribute vec3 lampColor; varying vec3 vLamp;\n'+
@@ -101,24 +162,45 @@ export function actors(scene:T.Scene,w:WorldState) {
   const ring=new T.Mesh(rings[0],
     new T.MeshBasicMaterial({color:0x70ffd1,depthTest:false,transparent:true}));
   ring.renderOrder=5;
-  const lines=new T.BufferGeometry(), coords=new T.BufferAttribute(new Float32Array(30),3);
-  const colors=new T.BufferAttribute(new Float32Array(30),3);
-  lines.setAttribute('position',coords); lines.setAttribute('color',colors);
-  const links=new T.LineSegments(lines,new T.LineBasicMaterial({vertexColors:true,depthTest:false,transparent:true,opacity:.92}));
-  links.frustumCulled=false; links.renderOrder=4;
-  scene.add(ring,links);
+  const segments=16;
+  const links=Array.from({length:5},()=>{
+    const points=new Float32Array(segments*6);
+    const geometry=new LineSegmentsGeometry().setPositions(points);
+    const material=new LineMaterial({depthTest:false,depthWrite:false,transparent:true,opacity:.86});
+    const arc=new LineSegments2(geometry,material);
+    arc.frustumCulled=false; arc.renderOrder=4;
+    scene.add(arc);
+    return {points,arc,material};
+  });
+  const affection=new T.Color(), affectionLow=new T.Color(0xe84f60), affectionHigh=new T.Color(0x2cdeb0);
+  const romanceLow=new T.Color(0xa45adc), romanceHigh=new T.Color(0xff86b9);
+  scene.add(ring);
   const dots=new T.BufferGeometry();
   const dotMat=new T.ShaderMaterial({
-    transparent:true,depthWrite:false,vertexColors:true,uniforms:{size:{value:8}},
+    transparent:true,depthWrite:false,vertexColors:true,uniforms:{size:{value:8},opacity:{value:1}},
     vertexShader:'varying vec3 c; uniform float size; void main(){ c=color; gl_PointSize=size; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-    fragmentShader:`varying vec3 c; void main(){
+    fragmentShader:`varying vec3 c; uniform float opacity; void main(){
       float d=length(gl_PointCoord-.5);
-      gl_FragColor=vec4(mix(c,vec3(.02,.03,.05),smoothstep(.29,.39,d)),1.-smoothstep(.4,.5,d));
+      gl_FragColor=vec4(mix(c,vec3(.02,.03,.05),smoothstep(.29,.39,d)),opacity*(1.-smoothstep(.4,.5,d)));
       #include <colorspace_fragment>
     }`,
   });
   const markers=new T.Points(dots,dotMat); markers.frustumCulled=false;
-  scene.add(markers);
+  const lamps=new T.BufferGeometry(), lampMat=new T.ShaderMaterial({
+    transparent:true,depthWrite:false,blending:T.AdditiveBlending,vertexColors:true,
+    uniforms:{power:{value:0},size:{value:4}},
+    vertexShader:`varying vec3 lamp; uniform float size;
+      void main(){ lamp=color; gl_PointSize=size; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader:`varying vec3 lamp; uniform float power;
+      void main(){
+        float glow=1.-smoothstep(.05,.5,length(gl_PointCoord-.5));
+        gl_FragColor=vec4(lamp,power*glow*glow);
+      }`,
+  });
+  const lampPoints=new T.Points(lamps,lampMat); lampPoints.frustumCulled=false;
+  lampPoints.renderOrder=1;
+  const whiteLamp=new T.Color(0xfff0cf), redLamp=new T.Color(0xff3442);
+  scene.add(markers,lampPoints);
   function beforeStep() {
     capture(w.people,poses); capture(w.animals,animals);
     for (let i=0;i<w.people.length;i++) {
@@ -129,8 +211,7 @@ export function actors(scene:T.Scene,w:WorldState) {
     }
   }
   beforeStep();
-  let lastId=-1, lastTick=-1, friends:[number,Rel][]=[];
-  const negative=new T.Color(0xff3552), positive=new T.Color(0x13ed92);
+  let lastId=-1, lastTick=-1, friends:[number,Rel][]=[], darkness=0;
   const screen=new T.Vector3();
   // Invisible residents have sidewalk coordinates for routing. Anchor overlays and
   // the follow camera at their building until they reappear on the street.
@@ -140,7 +221,7 @@ export function actors(scene:T.Scene,w:WorldState) {
   }
   return {
     beforeStep, anchor,
-    headlights(power:number) { carPaint.emissiveIntensity=power*1.6; },
+    headlights(power:number) { darkness=power; carPaint.emissiveIntensity=power*2.4; },
     draw(alpha:number, mpp:number, dpr:number, mode:Mode, topicId:number, selected:Selection, center:Vec2, radius:number) {
       if (poses.length<w.people.length || animals.length<w.animals.length) beforeStep();
       if (!dots.attributes.position || dots.attributes.position.count<w.people.length) {
@@ -148,23 +229,41 @@ export function actors(scene:T.Scene,w:WorldState) {
         const size=Math.max(512,w.people.length*2);
         dots.setAttribute('position',new T.BufferAttribute(new Float32Array(size*3),3));
         dots.setAttribute('color',new T.BufferAttribute(new Float32Array(size*3),3));
+        lamps.dispose();
+        lamps.setAttribute('position',new T.BufferAttribute(new Float32Array(size*6),3));
+        lamps.setAttribute('color',new T.BufferAttribute(new Float32Array(size*6),3));
       }
-      let count=0;
+      let count=0, lit=0;
       const topic=w.topics[topicId];
-      body.mesh.count=head.mesh.count=cars.mesh.count=0;
+      const markerFade=T.MathUtils.smoothstep(mpp,.20,.75);
+      const lampPower=darkness*T.MathUtils.smoothstep(mpp,.18,.95);
+      body.mesh.count=head.mesh.count=cars.mesh.count=contact.mesh.count=0;
       for (let i=0;i<w.people.length;i++) {
         const p=w.people[i], pos=poses[i];
-        travel(pos,p,alpha);
         pos.drawn=isVisible(w,p) || (pos.visible && alpha<1 && p.alive);
-        if (!pos.drawn || Math.abs(pos.x-center.x)>radius || Math.abs(pos.z-center.z)>radius) continue;
+        if (!pos.drawn) continue;
+        travel(pos,p,alpha);
+        if (Math.abs(pos.x-center.x)>radius || Math.abs(pos.z-center.z)>radius) continue;
         const driving=(p.mode==='travel' && p.driving) || (pos.driving && alpha<1);
-        if (mpp<=1.55 && driving) cars.put(pos.x,.12,pos.z,pos.heading,1,p.shirt);
-        else if (mpp<=1.55) {
+        if (driving) {
+          if (mpp<=2.4) cars.put(pos.x,.12,pos.z,pos.heading,1,carColor(p.id));
+          if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,2.65,undefined,5.25);
+          if (lampPower>.04) for (const end of [1,-1]) {
+            const lamp=end===1 ? whiteLamp : redLamp;
+            lamps.attributes.position.setXYZ(lit,pos.x+2.23*end*Math.sin(pos.heading),1,pos.z+2.23*end*Math.cos(pos.heading));
+            lamps.attributes.color.setXYZ(lit,lamp.r,lamp.g,lamp.b);
+            lit++;
+          }
+        } else if (mpp<=1.55) {
           const size=p.age<5 ? .59 : p.age<13 ? .78 : 1;
-          body.put(pos.x,.12,pos.z,pos.heading,size,p.shirt);
-          head.put(pos.x,.12,pos.z,pos.heading,size,p.skin);
+          const gait=Math.abs(pos.x-pos.fromX)+Math.abs(pos.z-pos.fromZ)>.005 && p.mode==='travel' ?
+            Math.max(0,p.pathPos-Math.hypot(p.x-pos.x,p.z-pos.z))+p.id*.81 : -1;
+          body.put(pos.x,.12,pos.z,pos.heading,size,p.shirt,size,gait);
+          head.put(pos.x,.12,pos.z,pos.heading,size,p.skin,size,gait);
+          if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,size*1.23);
         }
-        if (mode==='mood') color.setHex(0xbfc7cf).lerp(p.mood<0 ? negative : positive,Math.abs(p.mood));
+        if (markerFade<.01) continue;
+        if (mode==='mood') moodColor(color,p.mood);
         else if (mode==='group') color.setHex(p.group ? w.groups[p.group]?.color ?? 0xb6bcc1 : 0xb6bcc1);
         else if (mode==='topic') color.setHex(topic?.adopted[i] ? 0x30ffac : topic?.aware[i] ? 0xffb750 : 0x95a2b0);
         else color.setHex(ACTIVITY_COLOR[p.activity]);
@@ -172,10 +271,17 @@ export function actors(scene:T.Scene,w:WorldState) {
         dots.attributes.color.setXYZ(count,color.r,color.g,color.b);
         count++;
       }
-      body.flush(); head.flush(); cars.flush();
+      body.flush(); head.flush(); cars.flush(); contact.flush();
       dots.setDrawRange(0,count);
-      dots.attributes.position.needsUpdate=dots.attributes.color.needsUpdate=true;
+      markers.visible=count>0;
+      if (count) dots.attributes.position.needsUpdate=dots.attributes.color.needsUpdate=true;
       dotMat.uniforms.size.value=dpr*(mpp>1.55 ? 5.5 : mpp>.9 ? 8 : 10);
+      dotMat.uniforms.opacity.value=markerFade;
+      lamps.setDrawRange(0,lit);
+      lampPoints.visible=lit>0;
+      if (lit) lamps.attributes.position.needsUpdate=lamps.attributes.color.needsUpdate=true;
+      lampMat.uniforms.power.value=lampPower*.96;
+      lampMat.uniforms.size.value=dpr*4.6;
       for (const batch of wildlife.values()) batch.mesh.count=0;
       if (mpp<=1.55) for (let i=0;i<w.animals.length;i++) {
         const a=w.animals[i], pos=animals[i];
@@ -187,7 +293,8 @@ export function actors(scene:T.Scene,w:WorldState) {
         batch.put(pos.x,a.kind==='bird' ? 11+3*Math.sin(i+w.t*.1+alpha*.1) : .12,pos.z,a.heading,1);
       }
       for (const batch of wildlife.values()) batch.flush();
-      ring.visible=!!selected; links.visible=selected?.kind==='person';
+      ring.visible=!!selected;
+      for (const {arc} of links) arc.visible=false;
       if (!selected) return;
       const person=selected.kind==='person';
       const target=person ? anchor(selected.id) : w.places[selected.id];
@@ -198,24 +305,32 @@ export function actors(scene:T.Scene,w:WorldState) {
       ring.scale.setScalar(size);
       if (!person) return;
       if (lastId!==selected.id || lastTick!==w.t) {
-        friends=closest(w.people[selected.id]); lastId=selected.id; lastTick=w.t;
+        friends=closest(w.people[selected.id],.25); lastId=selected.id; lastTick=w.t;
       }
-      let n=0;
       for (let i=0;i<friends.length;i++) {
-        const pair=friends[i], r=pair[1], pos=anchor(pair[0]);
-        if (pos===target) continue;
-        color.setHex(romantic(r) ? 0xff609b : r.aff<0 ? 0xff4a54 : 0x18e08b);
-        coords.setXYZ(n,target.x,.22,target.z); coords.setXYZ(n+1,pos.x,.22,pos.z);
-        colors.setXYZ(n,color.r,color.g,color.b); colors.setXYZ(n+1,color.r,color.g,color.b); n+=2;
+        const [id,r]=friends[i], pos=anchor(id), {arc,points,material}=links[i];
+        const dx=pos.x-target.x,dz=pos.z-target.z,length=Math.hypot(dx,dz);
+        if (length<1) continue;
+        const romance=romantic(r), lift=Math.min(220,length*(romance ? .31 : .22));
+        material.color.copy(affection.copy(romance ? romanceLow : affectionLow)
+          .lerp(romance ? romanceHigh : affectionHigh,T.MathUtils.clamp(.5+r.aff*.5,0,1)));
+        material.linewidth=1.05+2.7*T.MathUtils.clamp(r.fam,0,1);
+        for (let j=0;j<=segments;j++) {
+          const t=j/segments, rise=Math.sin(Math.PI*t), n=j*6;
+          const x=target.x+t*dx-dz*.075*rise, y=.65+lift*rise, z=target.z+t*dz+dx*.075*rise;
+          if (j>0) { points[n-3]=x; points[n-2]=y; points[n-1]=z; }
+          if (j<segments) { points[n]=x; points[n+1]=y; points[n+2]=z; }
+        }
+        arc.geometry.attributes.instanceStart.needsUpdate=true;
+        arc.visible=true;
       }
-      lines.setDrawRange(0,n); coords.needsUpdate=colors.needsUpdate=true;
     },
     pick(camera:T.Camera, x:number, y:number, mpp:number) {
       let distance=11, id=-1;
       for (let i=0;i<poses.length;i++) {
         const p=poses[i];
         if (!p.drawn) continue;
-        for (const h of [1,2.45+mpp*4]) {
+        for (const h of mpp>.20 ? [1,2.45+mpp*4] : [1]) {
           screen.set(p.x,h,p.z).project(camera);
           const d=Math.hypot((screen.x-x)*innerWidth/2,(screen.y-y)*innerHeight/2);
           if (d<distance) { id=i; distance=d; }

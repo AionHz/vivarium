@@ -31,7 +31,7 @@ const workedToday = new Set<number>();
 const snap: Record<string, Acc> = {};
 const startDay = Math.floor(w.t / DAY) + 1 + skip;
 const lastPos = new Map<number, number>();
-const ts = performance.now();
+const startT = w.t, ts = performance.now();
 while (w.t < (startDay + days) * DAY) {
   step(w);
   if (w.t >= (startDay + days) * DAY) break; // the measured window is [start, end)
@@ -40,7 +40,10 @@ while (w.t < (startDay + days) * DAY) {
   const m = minuteOfDay(w.t);
   for (const p of w.people) if (p.activity === 'work' && p.job && p.mode === 'at') { workMin++; workedToday.add(p.id); }
   if (m === 1439) { if (weekend) weDays++; else wkDays++; workDaysPP += workedToday.size; workedToday.clear(); }
-  for (const p of w.people) if (p.age >= 15 && p.alive) acc[p.activity] = (acc[p.activity] ?? 0) + 1;
+  for (const p of w.people) if (p.age >= 15 && p.alive) {
+    const k = p.activity === 'work' && !p.job ? 'search' : p.activity;
+    acc[k] = (acc[k] ?? 0) + 1;
+  }
   if (m === 180 || m === 600 || m === 1140) {
     const key = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]} ${String(m / 60).padStart(2, '0')}:00`;
     const a: Acc = {};
@@ -54,13 +57,14 @@ while (w.t < (startDay + days) * DAY) {
 }
 const run = performance.now() - ts;
 const n15 = w.people.filter((p) => p.age >= 15).length;
-const hrs = (acc: Acc, k: Activity[], nd: number) => k.reduce((s, a) => s + (acc[a] ?? 0), 0) / 60 / n15 / Math.max(1, nd);
-const row = (label: string, k: Activity[], atusWk: string, atusWe: string) =>
+const hrs = (acc: Acc, k: (Activity | 'search')[], nd: number) => k.reduce((s, a) => s + (acc[a] ?? 0), 0) / 60 / n15 / Math.max(1, nd);
+const row = (label: string, k: (Activity | 'search')[], atusWk: string, atusWe: string) =>
   console.log(`${label.padEnd(18)} wkday ${hrs(wk, k, wkDays).toFixed(2).padStart(5)} h (ATUS ${atusWk.padEnd(4)})  wkend ${hrs(we, k, weDays).toFixed(2).padStart(5)} h (ATUS ${atusWe})`);
-console.log(`\nsimulated ${days} days in ${(run / 1000).toFixed(1)} s (${(run / (days * 1440)).toFixed(2)} ms per sim-minute) · weekdays ${wkDays} · weekend days ${weDays}`);
+console.log(`\nmeasured ${days} days, including warm-up ran ${((w.t - startT) / DAY).toFixed(2)} days in ${(run / 1000).toFixed(1)} s (${(run / (w.t - startT)).toFixed(2)} ms per sim-minute) · weekdays ${wkDays} · weekend days ${weDays}`);
 console.log('— time use, everyone 15+ (ATUS averages) —');
 row('sleep', ['sleep'], '8.76', '9.68');
 row('work', ['work'], '3.6', '1.2');
+row('job search', ['search'], '-', '-');
 row('school (no college)', ['school'], '0.9', '0.1');
 row('socializing', ['socialize', 'visit', 'date', 'event', 'chat'], '0.44', '0.92');
 row('home/chores/TV', ['home'], '~8', '~9');
@@ -74,8 +78,14 @@ console.log('\n— who is doing what (everyone) —');
 for (const [k, a] of Object.entries(snap).slice(-9)) console.log(k.padEnd(10), Object.entries(a).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([x, n]) => `${x} ${n}`).join(' · '));
 const S = w.samples.at(-1)!;
 console.log(`\nmood ${S.mood.toFixed(2)} · stress ${S.stress.toFixed(2)} · lonely ${(S.lonely * 100).toFixed(0)}% · avg adult money $${S.money.toFixed(0)} · sick ${(S.sick * 100).toFixed(1)}%`);
+const balances = new Map<number, number>();
+for (const p of adults) balances.set(p.household, (balances.get(p.household) ?? 0) + p.money);
+const unsupported = adults.filter(p => p.money < 0 && balances.get(p.household)! > 0).length;
 const broke = adults.filter((p) => p.money < 0).length;
-console.log(`adults in debt ${broke} (${((broke / adults.length) * 100).toFixed(0)}%) · couples formed ${w.counters.couples} · dates ${w.counters.dates} · feed items ${w.feed.length}`);
+console.log(`adults in debt ${broke} (${((broke / adults.length) * 100).toFixed(0)}%) · debt with positive household balance ${unsupported} · couples formed ${w.counters.couples} · dates ${w.counters.dates} · feed items ${w.feed.length}`);
 const hhs = new Set(w.people.filter((p) => p.alive).map((p) => p.household));
 const pantryEmpty = [...hhs].filter((h) => (w.pantry[h] ?? 0) < 0.05).length;
 console.log(`empty pantries ${pantryEmpty}/${hhs.size} households · NaN ${nan} · travellers stalled between midnight checks ${stuck}`);
+
+const c = w.counters;
+console.log(`since start: ${c.introductions} introductions · ${c.reunions} repeat trios · ${c.quits} quits · ${c.expansions} new slots · ${c.hires} hires (${c.referrals} referred)`);

@@ -81,8 +81,8 @@ const checks: Record<string, (w: WorldState, base: WorldState, before: WorldStat
 
 for (const [name, list] of Object.entries(EXAMPLES)) {
   test(`example scenario "${name}" does what it says`, () => {
-    // at 800 people every factory role has one worker and a 40% cut rounds to nobody; layoffs need the full city
-    const w = createWorld(13, name === 'layoffs' ? 4000 : N);
+    // Exercise the same small-town calibration as the default paired experiment.
+    const w = createWorld(13, name === 'layoffs' ? 1200 : N);
     const base = fork(w);
     let before = w;
     for (const s of list) { while (w.t < s.at) { step(w); step(base); } before = fork(w); s.run(w); }

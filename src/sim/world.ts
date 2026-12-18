@@ -1,12 +1,14 @@
 // The clock. One step = one simulated minute. Everything here is deterministic given the seed:
-// all randomness comes from w.rng, so a forked copy (structuredClone) replays identically until a scenario diverges it.
+// all randomness comes from world-owned streams, so a forked copy (structuredClone) replays identically until a scenario diverges it.
 import { DAY, dow, minuteOfDay, updateWeather } from './calendar.ts';
+import { finishExperience } from './experience.ts';
 import { VENUES } from './data.ts';
-import { decide, householdOf, symptomatic } from './brain.ts';
+import { decide, householdExpense, householdOf, symptomatic } from './brain.ts';
 import { animalsTick } from './animals.ts';
+import { cohortSample, HIST_EVERY, recordHistory } from './insight.ts';
 import { growTopics, makeAware, post, remember, updateMood } from './mind.ts';
-import { finishAppt, friendShare, socialTick, streetTick } from './social.ts';
-import { tryHire } from './interventions.ts';
+import { fadeTies, finishAppt, friendShare, socialTick, streetTick } from './social.ts';
+import { labourMarket, tryHire } from './interventions.ts';
 import { populate } from './population.ts';
 import { chance, clamp, makeRng, range } from './rng.ts';
 import { buildTown, pointAt } from './town.ts';
@@ -22,11 +24,11 @@ const PAID = new Set(['eatout', 'socialize', 'leisure', 'shop', 'exercise', 'cli
 export function createWorld(seed = 20261218, targetPeople = 4000): WorldState {
   const rng = makeRng(seed);
   const w: WorldState = {
-    seed, rng, ambientRng: makeRng(seed ^ 0x9e3779b9), pantry: [], sitter: [], t: 6 * 60 - 1, nodes: [], roads: [], dist: new Float32Array(0), next: new Int16Array(0),
+    seed, rng, ambientRng: makeRng(seed ^ 0x9e3779b9), weatherRng: makeRng(seed ^ 0x85ebca6b), pantry: [], sitter: [], t: 6 * 60 - 1, nodes: [], roads: [], dist: new Float32Array(0), next: new Int16Array(0),
     places: [], people: [], animals: [], appts: [], topics: [], events: [], groups: [{ id: 0, name: 'Townsfolk', color: 0x9ca3af, icon: '🏘️' }],
     weather: { tempC: -2, cloud: 0.5, snow: 0, rain: 0, snowDepth: 6, wind: 0.3, storm: false }, weatherPlan: [],
-    feed: [], samples: [],
-    counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, dates: 0, couples: 0, births: 0, builds: 0 },
+    feed: [], samples: [], hist: { n: 0, t: [] },
+    counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, quits: 0, hires: 0, expansions: 0, referrals: 0, introductions: 0, reunions: 0, dates: 0, couples: 0, births: 0, builds: 0 },
     bounds: { minX: 0, maxX: 0, minZ: 0, maxZ: 0 }, woods: { x: 0, z: 0, w: 0, d: 0 }, river: { x: 0, w: 0, z0: 0, z1: 0 },
     cityName: '', fields: { x: 0, z: 0, w: 0, d: 0 }, outage: false, outgroupBias: 0.35,
   };
@@ -72,7 +74,10 @@ function person(w: WorldState, p: Person) {
     }
   } else if (t >= p.until) {
     const before = p.activity, beforeUntil = p.until;
+    if (p.activity === 'work' && !p.job && pl.kind === 'townhall' && p.lastSearch !== undefined) tryHire(w, p);
+    finishExperience(p, t);
     decide(w, p);
+    if (p.why && p.why.t !== t) { p.why.t = t; p.why.kind = 'duty'; p.why.act = p.activity; p.why.options = []; }
     if (p.mode === 'at' && (p.activity !== before || p.until !== beforeUntil)) begin(w, p, w.places[p.placeId]);
   }
   if ((t + p.id) % 5 === 0) updateMood(w, p, 5);
@@ -99,12 +104,11 @@ function needs(w: WorldState, p: Person, pl: Place) {
     } else if (a === 'home' || a === 'visit' || a === 'sick') {
       N.fun = clamp(N.fun + (w.outage ? 0.08 : 0.3) * h);
       N.hygiene = clamp(N.hygiene + 1.5 * h);
-      if (a === 'visit') N.social = clamp(N.social + 0.6 * h);
     }
   } else {
     const g = VENUES[pl.kind].provides;
     for (const k in g) { const n = k as Need; N[n] = clamp(N[n] + (g[n] ?? 0) * h); }
-    if (a === 'date' || a === 'event') { N.social = clamp(N.social + 0.5 * h); N.fun = clamp(N.fun + 0.4 * h); }
+    if (a === 'date' || a === 'event') N.fun = clamp(N.fun + 0.4 * h);
   }
   // lunch break at work or school (packed lunch / cafeteria), ~30 min around noon
   if ((a === 'work' || a === 'school') && Math.abs(minuteOfDay(w.t) - 735) < 15) N.hunger = clamp(N.hunger + 2.2 * h);
@@ -125,22 +129,37 @@ function arrive(w: WorldState, p: Person, pl: Place) {
 /** What happens when an activity starts at a place: paying, buying, being hired. */
 function begin(w: WorldState, p: Person, pl: Place) {
   const a = p.activity;
+  p.experience ??= { t: w.t, mood: p.mood, act: a, place: pl.id };
+  if (a === 'shop' && (pl.kind === 'shop' || pl.kind === 'hardware')) p.lastErrand = w.t;
+  if (a === 'exercise') {
+    p.lastExercise = w.t;
+    const now = minuteOfDay(w.t);
+    if (p.exerciseTime === undefined || Math.abs(now - p.exerciseTime) > 120) {
+      p.exerciseTime = now; p.exerciseHabit = 0;
+    }
+    p.exerciseHabit += (1 - p.exerciseHabit) * 0.12;
+  }
   if (a === 'walkdog') p.lastWalk = w.t;
   if (a === 'shovel') pl.shoveledDay = Math.floor(w.t / DAY);
   if (pl.kind === 'house' || pl.kind === 'apartment') return;
-  if (p.age >= 16 && PAID.has(a)) p.money -= Math.min(Math.max(0, p.money), VENUES[pl.kind].cost * (a === 'shop' && pl.kind === 'grocery' ? 0 : 1));
+  if (p.age >= 16 && PAID.has(a)) {
+    const charge = Math.min(Math.max(0, p.money), VENUES[pl.kind].cost * (a === 'shop' && pl.kind === 'grocery' ? 0 : 1));
+    if (charge > 0) pl.customers = (pl.customers ?? 0) + 1;
+    p.money -= charge;
+  }
   if (a === 'shop' && pl.kind === 'grocery' && p.age >= 18) {
     const stock = w.pantry[p.household] ?? 0;
     const size = householdOf(w, p.household).filter((q) => q.alive).length;
-    if (stock < 0.6) { p.money -= (1 - stock) * 55 * size; w.pantry[p.household] = 1; }
+    if (stock < 0.6) { householdExpense(w, p, (1 - stock) * 55 * size); w.pantry[p.household] = 1; }
   }
   // Christmas presents
   if (a === 'shop' && p.gifts > 0 && (pl.kind === 'shop' || pl.kind === 'hardware' || pl.kind === 'grocery')) {
     const n = Math.min(p.gifts, Math.ceil(range(w.rng, 0, 3)));
     if (p.money > n * 30) { p.gifts -= n; p.money -= n * 30; if (!p.gifts) remember(w, p, '🎁', 'got all my gifts', 0.3, 2 * DAY); }
   }
-  // job board
-  if (pl.kind === 'townhall' && p.activity === 'shop' && !p.job && p.age >= 18 && p.age < 66 && (p.unemployedSince === -1000 || p.unemployedSince >= 0)) tryHire(w, p);
+  // ATUS groups searches with work-related activity. Apply at the end, so the trip
+  // earns no pay and the audit can count it separately from paid work.
+  if (a === 'work' && !p.job && pl.kind === 'townhall') p.lastSearch = w.t;
   // products sold here
   for (const tp of w.topics) {
     if (tp.kind !== 'product' || tp.placeId !== pl.id || !tp.aware[p.id] || tp.adopted[p.id]) continue;
@@ -244,12 +263,19 @@ function hourly(w: WorldState) {
 }
 
 function daily(w: WorldState) {
+  fadeTies(w);
+  labourMarket(w);
   const wd = dow(w.t);
   for (const p of w.people) {
     if (!p.alive || p.age < 18) continue;
     p.money -= DAILY_COST;
     if (!p.job && p.age >= 65) p.money += PENSION;
-    else if (!p.job && p.unemployedSince >= 0) p.money += BENEFIT;
+    else if (!p.job && p.unemployedSince >= 0 && p.quitAt !== p.unemployedSince) p.money += BENEFIT; // quitting voids UI in most states
+  }
+  // Settle bills after all pensions, wages and benefits, before applying debt distress.
+  for (const p of w.people) {
+    if (!p.alive || p.age < 18) continue;
+    if (p.money < 0) householdExpense(w, p, 0);
     if (p.money < 0) { p.stress = clamp(p.stress + 0.08); if (p.money < -300) remember(w, p, '💳', 'behind on bills', -0.4, 4 * DAY); }
     if (!p.job && p.unemployedSince >= 0 && w.t - p.unemployedSince > 7 * DAY && wd === 1) remember(w, p, '😔', 'still no job', -0.35, 4 * DAY);
   }
@@ -281,6 +307,8 @@ function sample(w: WorldState) {
     t: w.t, mood: mood / n, stress: stress / n, lonely: lonely / n, money: money / Math.max(1, w.people.filter((p) => p.alive && p.age >= 18).length),
     awake: awake / n, outside: outside / n, social: social / n, sick: sick / n, topics, groups: w.groups.length - 1, crossGroup: inGroup ? cross / inGroup : 0,
   };
+  s.cohorts = cohortSample(w);
+  if (w.t % HIST_EVERY === 0) recordHistory(w);
   w.samples.push(s);
   if (w.samples.length > 2000) w.samples.splice(0, w.samples.length - 2000);
 }
@@ -307,6 +335,7 @@ const ACT_THOUGHT: Record<string, string> = {
 /** One short line: what they're thinking. Explicit thoughts win, then the strongest recent memory, then the activity. */
 export function personThought(w: WorldState, p: Person): string {
   if (p.thought) return p.thought;
+  if (p.activity === 'work' && !p.job) return 'looking for work';
   let best = null as null | { icon: string; text: string }, bw = 0.25;
   for (const m of p.memories) { const s = Math.abs(m.v) * Math.pow(0.5, (w.t - m.t) / m.half); if (s > bw) { bw = s; best = m; } }
   if (best) return `${best.text} ${best.icon}`;

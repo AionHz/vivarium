@@ -8,7 +8,6 @@ A bird's-eye 3D city simulation (Millbrook, about 4000 people) for watching huma
 - Realism numbers and sources: `research/realism.md`.
 - Checks: `npm run typecheck && npm test && npm run build`.
 - Realism audit (time use against the American Time Use Survey): `node --experimental-strip-types scripts/audit.ts 7 4000 16`. The `16` skips the holiday weeks and measures an ordinary January week.
-- Known limit: there is no job churn. After calibration the town has no open jobs, so people laid off stay jobless unless a scenario creates openings (for example with `buildPlace`).
 - Child care: under-12s with no free carer aged 13+ go to an after-school program until 18:00. Parents book a sitter ($20/h) for work and dates. A test checks that 5–7-year-olds are rarely home alone.
 - Units: 1 unit = 1 m; 1 step = 1 sim-minute. t=0 is Fri 18 Dec 2026 00:00, and the world starts at 06:00.
 

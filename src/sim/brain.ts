@@ -1,8 +1,9 @@
 // How a person decides what to do next: obligations → appointments → sleep → free-time utility choice.
 // Utility AI in the spirit of The Sims' "advertising objects", with Big Five personality modulating each option.
+import { finishExperience, preference } from './experience.ts';
 import { DRIVE_MPM, LANE, SIDEWALK, VENUES, WALK_MPM } from './data.ts';
 import { DAY, dow, holiday, holidayClose, isDark, minuteOfDay, schoolDay } from './calendar.ts';
-import { chance, clamp, gauss, pick, rand, range, weighted } from './rng.ts';
+import { chance, clamp, gauss, rand, range, weighted } from './rng.ts';
 import { loopRoute, nearestOf, route, travelDist, venuesOf } from './town.ts';
 import type { Activity, Person, Place, PlaceKind, WorldState } from './types.ts';
 
@@ -18,6 +19,18 @@ export function householdOf(w: WorldState, hh: number): Person[] {
     hhCache.set(w, (c = { n: w.people.length, m }));
   }
   return c.m.get(hh) ?? [];
+}
+
+/** Shared essentials draw on other adults only when the payer runs short. Money is conserved. */
+export function householdExpense(w: WorldState, p: Person, amount: number) {
+  p.money -= amount;
+  if (p.money >= 0) return;
+  for (const q of householdOf(w, p.household)) {
+    if (q === p || !q.alive || q.age < 18 || q.money <= 0) continue;
+    const share = Math.min(q.money, -p.money);
+    q.money -= share; p.money += share;
+    if (p.money >= 0) break;
+  }
 }
 
 /** True when p has to look after children: the only adult at home with a child under 12, or carrying a
@@ -43,7 +56,7 @@ function bookSitter(w: WorldState, p: Person, until: number) {
   if (p.mode !== 'at' || p.placeId !== p.home || !mindingKids(w, p)) return;
   const from = Math.max(w.t, w.sitter[p.household] ?? 0);
   if (until <= from) return;
-  p.money -= (SITTER_PER_HOUR * (until - from)) / 60;
+  householdExpense(w, p, (SITTER_PER_HOUR * (until - from)) / 60);
   w.sitter[p.household] = until;
 }
 
@@ -66,9 +79,13 @@ export function isOpen(_w: WorldState, pl: Place, t: number): boolean {
 /** Minutes a place stays open from t (checked in 10-minute steps up to `max`). */
 export function openFor(w: WorldState, pl: Place, t: number, max: number): number {
   if (!VENUES[pl.kind].open && pl.closedUntil <= t) return max;
-  let m = 0;
-  while (m < max && isOpen(w, pl, t + m)) m += 10;
-  return Math.min(m, max);
+  if (!isOpen(w, pl, t)) return 0;
+  const end = VENUES[pl.kind].open?.[1];
+  if (end === undefined) return max;
+  let minute = minuteOfDay(t);
+  if (end > 24 && minute < (end - 24) * 60) minute += DAY;
+  const close = Math.min(end * 60, holidayClose(pl.kind, minute >= DAY ? t - DAY : t) ?? Infinity);
+  return Math.min(max, Math.ceil((close - minute) / 10) * 10);
 }
 
 export function hasProduct(w: WorldState, p: Person, effect: string): boolean {
@@ -94,6 +111,8 @@ export function travelPlan(w: WorldState, p: Person, from: Place, to: Place) {
 
 /** Send p to place with an activity. `until` = absolute end time (minutes). */
 export function go(w: WorldState, p: Person, dest: Place, act: Activity, until: number) {
+  finishExperience(p, w.t); // also covers invitations interrupting a stay
+  p.outing = undefined;
   p.activity = act;
   p.thought = '';
   const fromPlace = w.places[p.placeId];
@@ -110,6 +129,8 @@ export function go(w: WorldState, p: Person, dest: Place, act: Activity, until: 
 export function loop(w: WorldState, p: Person, act: Activity, laps: number) {
   const home = w.places[p.placeId];
   const r = loopRoute(w, home, SIDEWALK, laps);
+  p.outing = undefined;
+  p.experience = { t: w.t, mood: p.mood, act, place: -1 }; // the route, not the home, earns the reward
   p.activity = act; p.path = r.pts; p.pathLen = r.len; p.pathPos = 0; p.driving = false;
   p.speed = act === 'exercise' ? 150 : walkSpeed(w, p) * 0.8;
   p.mode = 'travel';
@@ -281,7 +302,7 @@ export function decide(w: WorldState, p: Person) {
     if (openFor(w, pl, Math.max(t, a.t), a.dur) < a.dur) {
       const alt = (['restaurant', 'diner', 'cafe', 'bar'] as PlaceKind[]).flatMap((k) => venuesOf(w, k)).filter((x) => openFor(w, x, Math.max(t, a.t), a.dur) >= a.dur)
         .sort((x, y) => travelDist(w, w.places[p.placeId], x) - travelDist(w, w.places[p.placeId], y))[0];
-      if (!alt) { a.done = true; continue; }
+      if (!alt) { a.t += DAY; continue; } // postpone a closure instead of orphaning a dating pair
       a.placeId = alt.id; pl = alt;
     }
     bookSitter(w, p, a.t + a.dur + travelPlan(w, p, pl, home).min);
@@ -296,7 +317,7 @@ export function decide(w: WorldState, p: Person) {
     if (adults.length && !carerHome && adults.every((q) => q.activity === 'work' || q.activity === 'date')) {
       const back = Math.min(...adults.map((q) => q.until + travelPlan(w, q, w.places[q.placeId], w.places[q.home]).min));
       const from = t;
-      if (back > from) { adults[0].money -= (SITTER_PER_HOUR * (back - from)) / 60; w.sitter[p.household] = back; }
+      if (back > from) { householdExpense(w, adults[0], (SITTER_PER_HOUR * (back - from)) / 60); w.sitter[p.household] = back; }
     }
   }
   // 5. sleep
@@ -319,7 +340,9 @@ export function decide(w: WorldState, p: Person) {
   }
   const groups = [...cats.values()];
   const best = (l: Opt[]) => l.reduce((m, o) => Math.max(m, o.s), 0);
-  const gi = weighted(w.rng, groups.map((l) => Math.pow(best(l), 2.4)));
+  const gw = groups.map((l) => Math.pow(best(l), 2.4));
+  const gi = weighted(w.rng, gw);
+  recordChoice(w, p, groups.map((l) => l.reduce((m, o) => (o.s > m.s ? o : m))), gw);
   const g = gi >= 0 ? groups[gi] : null;
   let o = g ? g[Math.max(0, weighted(w.rng, g.map((x) => Math.pow(x.s, 3))))] : { s: 1, place: home, act: 'home' as Activity, dur: 60 };
   // the last adult at home doesn't leave young children behind: they come along, or (asleep) everyone stays in
@@ -327,17 +350,34 @@ export function decide(w: WorldState, p: Person) {
     ? householdOf(w, p.household).filter((k) => k.alive && k.age < 12 && k.caregiver < 0 && k.mode === 'at' && k.placeId === k.home) : [];
   if (minded.some((k) => k.activity === 'sleep')) o = { s: 1, place: home, act: 'home', dur: 45 };
   if (o.loop && o.act !== 'walkdog' && minded.length) o = { s: 1, place: home, act: 'home', dur: 45 }; // a quick dog walk is fine, a long stroll isn't
+  if (p.why) { // the record shows what was picked even when it was a long shot
+    p.why.act = o.act;
+    if (p.why.kind === 'choice' && !p.why.options.some((x) => x.act === o.act)) {
+      const gwSum = gw.reduce((x, y) => x + y, 0) || 1;
+      p.why.options.push({ act: o.act, place: o.place.id, p: g ? gw[gi] / gwSum : 0 });
+    }
+  }
   if (o.loop) {
     if (p.placeId !== p.home || p.mode !== 'at') return go(w, p, home, 'home', t + 1);
     return loop(w, p, o.act, o.loop);
   }
   const travel = travelPlan(w, p, w.places[p.placeId], o.place).min;
   // stay no later than the moment you must leave *from there* for the next commitment
-  const end = Math.min(t + travel + o.dur, nextCommitment(w, p, o.place));
+  // children who come along must still make their own next commitment (school): the trip ends in time for it, or doesn't happen
+  let end = Math.min(t + travel + o.dur, nextCommitment(w, p, o.place));
+  if (o.place !== home) for (const k of minded) end = Math.min(end, nextCommitment(w, k, o.place));
+  if (minded.length && o.place !== home && end < t + travel + 10) { if (p.why) p.why.act = 'home'; return go(w, p, home, 'home', t + 30); }
   go(w, p, o.place, o.act, Math.max(end, t + travel + 10));
-  if (o.place !== home) for (const k of minded) { go(w, k, o.place, o.act, p.until); if (o.act === 'visit') k.hostHh = o.host ?? -1; }
+  if (o.place !== home) for (const k of minded) { go(w, k, o.place, o.act === 'work' ? 'home' : o.act, p.until); if (o.act === 'visit') k.hostHh = o.host ?? -1; }
   if (o.act === 'visit' && o.host !== undefined) p.hostHh = o.host;
   if ((o.act === 'socialize' || o.act === 'eatout') && isAdult(p)) invite(w, p, o.place, o.act, end);
+}
+
+/** Keep the free-time decision for the person panel: the top options per kind and the chance each had. */
+function recordChoice(w: WorldState, p: Person, bests: Opt[], weights: number[]) {
+  const sum = weights.reduce((a, x) => a + x, 0) || 1;
+  const options = bests.map((o, i) => ({ act: o.act, place: o.place.id, p: weights[i] / sum })).sort((a, b) => b.p - a.p).slice(0, 3);
+  p.why = { mood: p.why?.mood ?? {}, t: w.t, kind: 'choice', act: options[0]?.act ?? 'home', options };
 }
 
 function options(w: WorldState, p: Person, avail: number): Opt[] {
@@ -355,6 +395,8 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
   const out: Opt[] = [];
   const full = (pl: Place) => (pl.id !== p.home && pl.capacity > 0 && pl.occ >= pl.capacity ? 0.08 : 1); // packed venues turn people away
   const add = (s: number, place: Place, act: Activity, dur: number, loopN?: number, host?: number) => {
+    // ATUS calibration estimates for discretionary visits, with longer weekend availability.
+    if (act === 'visit' || act === 'socialize') s *= wdN === 0 || wdN === 6 ? 0.64 : 0.50;
     s *= full(place); if (s <= 0.01) return;
     dur = Math.min(dur, avail);
     if (place.id !== p.home && VENUES[place.kind].open) { // must stay open for the whole visit
@@ -363,6 +405,7 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
       if (open < Math.min(dur, 20)) return;
       dur = Math.min(dur, open);
     }
+    s *= preference(p, act, place.id, act === 'visit' && friend ? p.rels.get(friend.id) : undefined);
     out.push({ s: s * (0.85 + rand(w.rng) * 0.3), place, act, dur, loop: loopN, host });
   };
   const minding = mindingKids(w, p); // sole adult at home with young children: no bar or late cinema
@@ -371,7 +414,7 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
   const dayN = Math.floor(t / DAY);
   // social norm: Friday/Saturday evenings and weekend afternoons are for people, lonely or not
   const wdN = dow(t);
-  const goingOut = ((wdN === 5 || wdN === 6) && m >= 1080) || ((wdN === 6 || wdN === 0) && m >= 690 && m < 1080) ? 0.25 + T.E * 0.35 : 0;
+  const goingOut = ((wdN === 5 || wdN === 6) && m >= 1080) || ((wdN === 6 || wdN === 0) && m >= 690 && m < 1080) ? 0.16 + T.E * 0.25 : 0;
 
   // home: rest, TV, family time
   let homeS = 0.32 + d.fun * 0.3 + d.energy * 0.45 + (m > 1140 ? 0.35 : 0) + (1 - T.E) * 0.25 + (p.placeId === p.home ? 0.12 : 0);
@@ -380,27 +423,27 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
   if (w.outage) homeS *= 0.6;
   add(homeS, home, 'home', range(w.rng, 40, 120));
   // eat at home
-  if (w.pantry[p.household] > 0.08 || p.age < 18) add(Math.pow(d.hunger, 1.4) * 2.2 * meal * (w.outage ? 0.6 : 1), home, 'eat', range(w.rng, 25, 45));
+  if (w.pantry[p.household] > 0.08 || p.age < 18) add(Math.pow(d.hunger, 1.4) * 2.2 * meal * (w.outage ? 0.6 : 1), home, 'eat', range(w.rng, 20, 35));
   // eat out
   if (adult || teen) for (const k of ['cafe', 'diner', 'restaurant'] as PlaceKind[]) for (const pl of venues(k)) {
     const c = VENUES[k].cost;
-    const base = Math.pow(d.hunger, 1.4) * (k === 'restaurant' ? 1.1 : 1.3) * meal + d.social * 0.35 * T.E + d.fun * 0.15 + (k === 'restaurant' ? goingOut * 0.3 : 0);
+    const base = Math.pow(d.hunger, 1.4) * (k === 'restaurant' ? 1.1 : 1.3) * meal + d.social * 0.20 * T.E + d.fun * 0.15 + (k === 'restaurant' ? goingOut * 0.3 : 0);
     const evening = k === 'restaurant' ? (m > 1050 ? 1.2 : 0.5) : 1;
-    add(base * afford(c) * evening * near(pl) * attitude(pl) * novelty(w, p, pl), pl, 'eatout', k === 'restaurant' ? range(w.rng, 60, 100) : range(w.rng, 30, 55));
+    add(base * afford(c) * evening * near(pl) * attitude(pl) * novelty(w, p, pl), pl, 'eatout', k === 'restaurant' ? range(w.rng, 50, 85) : range(w.rng, 25, 45));
   }
   // bar
   if (p.age >= 21 && !minding) for (const pl of venues('bar')) {
     const evening = m >= 1020 || m < 60 ? 1 : 0.25;
-    add((d.social * 0.9 + d.fun * 0.5 + goingOut) * (0.25 + T.E) * (1.1 - T.C * 0.4) * evening * afford(22) * near(pl) * attitude(pl) * novelty(w, p, pl), pl, 'socialize', range(w.rng, 60, 170));
+    add((d.social * 0.65 + d.fun * 0.45 + goingOut) * (0.25 + T.E) * (1.1 - T.C * 0.4) * evening * afford(22) * near(pl) * attitude(pl) * novelty(w, p, pl), pl, 'socialize', range(w.rng, 60, 170));
   }
   // café hangout (daytime)
-  if (!kid) for (const pl of venues('cafe')) add((d.social * 0.6 + d.fun * 0.25) * (0.4 + T.E * 0.6) * afford(8) * near(pl) * attitude(pl) * novelty(w, p, pl), pl, 'socialize', range(w.rng, 40, 90));
+  if (!kid) for (const pl of venues('cafe')) add((d.social * 0.48 + d.fun * 0.25) * (0.4 + T.E * 0.6) * afford(8) * near(pl) * attitude(pl) * novelty(w, p, pl), pl, 'socialize', range(w.rng, 40, 90));
   // visit a friend who is home and awake
   const friend = bestAvailableFriend(w, p);
   if (friend && (!kid || !dark)) {
     const fh = w.places[friend.home];
     const r = p.rels.get(friend.id)!;
-    add((d.social * 1.25 + goingOut) * (0.45 + T.E * 0.55) * (0.4 + r.aff) * near(fh) * (w.outage ? 1.6 : 1) * (minding ? 0.3 : 1), fh, 'visit', range(w.rng, 50, 140), undefined, friend.household);
+    add((d.social * 0.95 + goingOut) * (0.45 + T.E * 0.55) * (0.4 + r.aff) * near(fh) * (w.outage ? 1.6 : 1) * (minding ? 0.3 : 1), fh, 'visit', range(w.rng, 50, 140), undefined, friend.household);
   }
   // park, play, stroll
   const park = nearestOf(w, 'park', here.x, here.z)!;
@@ -411,13 +454,26 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
     if (adult) add((0.12 + T.O * 0.12 + d.fun * 0.15) * outdoor, home, 'stroll', 30, 1);
   }
   // exercise
-  if (p.age >= 15 && p.age < 75) {
-    for (const pl of venues('gym')) add((T.C * 0.45 + d.fun * 0.15) * (1 - d.energy) * afford(6) * near(pl) * novelty(w, p, pl) * 0.9, pl, 'exercise', range(w.rng, 45, 75));
-    if (p.age < 60) add(T.C * 0.25 * outdoor * (1 - d.energy), home, 'exercise', 30, 2);
+  // Lally et al. (2010): repeating a behaviour in the same context builds a habit
+  // with diminishing returns. The time window and exercise/errand weights are estimates.
+  if (p.age >= 15 && p.age < 75 && t - (p.lastExercise ?? -DAY) > 8 * 60) {
+    const cue = p.exerciseTime !== undefined && Math.abs(m - p.exerciseTime) <= 120;
+    const habit = (wdN === 0 || wdN === 6 ? 1.5 : 1.35) * (cue ? 1 + p.exerciseHabit : 1) * (hasProduct(w, p, 'health') ? 1.15 : 1);
+    for (const pl of venues('gym')) add((0.12 + T.C * 0.55 + d.fun * 0.15) * habit * (1 - d.energy) * afford(6) * near(pl) * novelty(w, p, pl) * 0.9, pl, 'exercise', range(w.rng, 45, 75));
+    if (p.age < 60) add((0.05 + T.C * 0.35) * habit * outdoor * (1 - d.energy), home, 'exercise', 30, 2);
   }
   // groceries for the household
   const pantry = w.pantry[p.household];
   if (adult && pantry < 0.4) for (const pl of venues('grocery')) add((1 - pantry) * 1.5 * near(pl) * attitude(pl) * (w.outage ? 1.3 : 1), pl, 'shop', range(w.rng, 20, 45));
+  // Routine errands accumulate between trips. People can postpone them until the weekend.
+  if (adult && t - p.lastErrand > DAY && m >= 420 && m < 1140) {
+    const due = Math.min(1, (t - p.lastErrand) / (3 * DAY));
+    const weekend = wdN === 0 || wdN === 6;
+    for (const kind of ['shop', 'hardware'] as const) {
+      const pl = nearestOf(w, kind, here.x, here.z);
+      if (pl && isOpen(w, pl, t + 10)) add(due * (weekend ? 1.15 : 0.85) * afford(VENUES[kind].cost) * near(pl) * attitude(pl), pl, 'shop', weekend ? range(w.rng, 55, 110) : range(w.rng, 35, 80));
+    }
+  }
   // Christmas gift shopping — urgency rises toward the 24th
   const date = new Date(2026, 11, 18 + dayN);
   const toXmas = date.getMonth() === 11 ? 24 - date.getDate() : -1;
@@ -461,9 +517,9 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
     if (s) add(s * near(pl) * e.mag, pl, 'event', e.t1 - t);
   }
   // job hunting at the town hall job board
-  if (adult && !p.job && (p.unemployedSince === -1000 || p.unemployedSince >= 0) && p.age < 66 && dow(t) > 0 && dow(t) < 6) {
+  if (adult && !p.job && Math.floor((p.lastSearch ?? -DAY) / DAY) < dayN && (p.unemployedSince === -1000 || p.unemployedSince >= 0) && p.age < 66 && dow(t) > 0 && dow(t) < 6) {
     const th = w.places.find((x) => x.kind === 'townhall')!;
-    if (isOpen(w, th, t + 20)) add((0.4 + T.C * 0.6) * (1 + Math.min(1, (t - p.unemployedSince) / 4000)) * 0.7, th, 'shop', 40);
+    if (isOpen(w, th, t + 20)) add((0.4 + T.C * 0.6) * (1 + Math.min(1, (t - p.unemployedSince) / 4000)) * 0.7, th, 'work', 40);
   }
   return out;
 }
@@ -497,7 +553,7 @@ function bestAvailableFriend(w: WorldState, p: Person): Person | null {
     if (!f.alive || f.household === p.household || f.mode !== 'at' || f.placeId !== f.home) continue;
     if (f.activity !== 'home' && f.activity !== 'eat' && f.activity !== 'leisure') continue;
     if (Math.abs(f.age - p.age) > 25 && !r.kin && !r.dating) continue;
-    const s = r.aff * (0.5 + r.fam) + (r.dating ? 0.5 : 0) + rand(w.rng) * 0.2;
+    const s = r.aff * (0.5 + r.fam) + (r.reward ?? 0) * (0.5 + Math.max(0, -p.mood)) + (r.dating ? 0.5 : 0) + rand(w.rng) * 0.2;
     if (s > bs) { bs = s; best = f; }
   }
   return best;
@@ -506,7 +562,7 @@ function bestAvailableFriend(w: WorldState, p: Person): Person | null {
 /** Invite a free friend (or partner) to join — creates visible clustering at venues. */
 function invite(w: WorldState, p: Person, pl: Place, act: Activity, end: number) {
   if (!chance(w.rng, 0.25 + p.traits.E * 0.4)) return;
-  const cands: Person[] = [];
+  const cands: Person[] = [], weights: number[] = [];
   for (const [id, r] of p.rels) {
     if (r.aff < 0.35 || r.kin === 'parent' || r.kin === 'child') continue;
     const f = w.people[id];
@@ -514,14 +570,28 @@ function invite(w: WorldState, p: Person, pl: Place, act: Activity, end: number)
     if (sleepWindow(w, f) > 0 || currentShift(w, f) || mindingKids(w, f)) continue;
     // the last other adult at home stays with the young children
     if (f.household === p.household && householdOf(w, f.household).some((k) => k.alive && k.age < 12 && (k.caregiver === p.id || (k.mode === 'at' && k.placeId === k.home)))) continue;
+    if (travelPlan(w, f, w.places[f.placeId], pl).min + 10 > end - w.t) continue;
     cands.push(f);
+    weights.push((r.aff + r.fam) * preference(p, act, pl.id, r) * (p.regulars?.includes(id) ? 4 : 1));
   }
-  if (!cands.length) return;
-  const f = pick(w.rng, cands);
-  const r = f.rels.get(p.id);
-  const yes = (r ? r.aff : 0) * 0.6 + (1 - f.needs.social) * 0.6 + f.traits.E * 0.3 + gauss(w.rng) * 0.15;
-  if (yes > 0.55) {
-    go(w, f, pl, act, end);
-    f.thought = `${p.first} invited me 🙌`;
+  // Kossinets & Watts (2009): a mutual friend can introduce two strangers.
+  // Try to reform a previous trio when schedules allow. Group size and odds are estimates.
+  const outing = [p.id];
+  const invites = chance(w.rng, 0.35) ? 2 : 1;
+  for (let i = 0; i < invites && cands.length; i++) {
+    const idx = weighted(w.rng, weights);
+    const f = cands.splice(idx, 1)[0]; weights.splice(idx, 1);
+    const r = f.rels.get(p.id);
+    const yes = (r?.aff ?? 0) * 0.6 + (1 - f.needs.social) * 0.6 + f.traits.E * 0.3 + (r?.reward ?? 0) * 0.3 + gauss(w.rng) * 0.15;
+    if (yes > 0.55 && !mindingKids(w, f)) {
+      go(w, f, pl, act, end);
+      f.thought = `${p.first} invited me 🙌`;
+      outing.push(f.id);
+      f.outing = p.outing = outing;
+    }
+  }
+  if (outing.length === 3) {
+    if (p.regulars && outing.every(id => p.regulars!.includes(id))) w.counters.reunions++;
+    for (const id of outing) w.people[id].regulars = outing;
   }
 }

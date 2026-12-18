@@ -3,14 +3,17 @@ import { fmtDate, fmtTime, sun } from '../sim/calendar.ts';
 import type { View } from '../render/scene.ts';
 import type { Mode, Selection } from '../render/actors.ts';
 import { svg, button, escape } from './icons.ts';
-import { inspect, pulse, feed } from './panels.ts';
+import { inspectPlace, pulse, feed, cohortLegend } from './panels.ts';
+import { personPanel } from './person.ts';
+import { COHORTS } from '../sim/insight.ts';
 import { timeline, type Entry, type Run } from './timeline.ts';
 
 const modes:Mode[]=['activity','mood','group','topic'];
 const speeds=[1,10,60,300];
 export interface Playback { speed:number; last:number; rate:number; runs:Run[]; schedule:readonly Entry[]; shadow:WorldState|null; compareAt:number }
 export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
-  const panel=(name:string,icon:'feed'|'activity')=>`<section class="glass dock" id="${name}"><button class="panel-title" data-action="${name}" aria-label="${name}" title="${name}">${svg(icon)}<span>${name}</span><small></small>${svg('down')}</button><div class="rows"></div></section>`;
+  const panel=(name:string,icon:'feed'|'activity',extra='')=>`<section class="glass dock" id="${name}"><button class="panel-title" data-action="${name}" aria-label="${name}" title="${name}">${svg(icon)}<span>${name}</span><small></small>${svg('down')}</button>${extra}<div class="rows"></div></section>`;
+  const split=`<div class="cohort">${svg('group')}<select aria-label="Compare two groups"><option value="">None</option>${COHORTS.map(c=>`<option value="${c.key}">${escape(c.labels.join(' · '))}</option>`).join('')}</select><span class="legend"></span></div>`;
   root.insertAdjacentHTML('beforeend',`
     <div class="top"><div id="brand" class="glass"><span class="mark">${svg('logo')}</span><div><strong>Vivarium</strong><small>${escape(w.cityName)}</small></div>
       <button data-action="resident" title="Inspect a resident" aria-label="Inspect a resident">${svg('group')}<span></span></button></div>
@@ -21,7 +24,7 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     <div class="glass" id="modes">${modes.map((m,i)=>button(m,m,['Activity','Mood · red to green','Group','Topic · green adopted, gold aware, gray unaware'][i])).join('')}<select aria-label="Topic" hidden></select></div></div>
     <div class="glass" id="navigation">${button('plus','plus','Zoom in')}${button('minus','minus','Zoom out')}${button('fit','fit','City overview')}</div>
     <section class="glass" id="inspector" hidden></section>
-    ${panel('feed','feed')}${panel('pulse','activity')}`);
+    ${panel('feed','feed')}${panel('pulse','activity',split)}`);
   const find=<E extends HTMLElement=HTMLElement>(selector:string)=>root.querySelector<E>(selector)!;
   const inspector=find('#inspector'), topics=find<HTMLSelectElement>('#modes select'), rate=find('#rate');
   const state=view.state, phone=matchMedia('(max-width: 760px)');
@@ -34,12 +37,27 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     collapse(feedPanel,phone.matches); collapse(pulsePanel,phone.matches || !!state.selected);
   }
   layout(); phone.addEventListener('change',layout);
+  const person=personPanel(inspector), cohortSelect=find<HTMLSelectElement>('#pulse select');
+  let prevInspector='', shown='', restorePulse=false, cohort='', nextInspector=0;
   function drawInspector() {
-    if (!state.selected) return;
-    const html=inspect(w,state.selected,state.follow);
-    if (html!==prevInspector) { inspector.innerHTML=html; prevInspector=html; }
+    const s=state.selected;
+    if (!s) return;
+    const key=s.kind+s.id;
+    if (s.kind==='place') {
+      const html=inspectPlace(w,s.id);
+      if (html!==prevInspector || shown!==key) { inspector.innerHTML=html; prevInspector=html; }
+    } else {
+      if (shown!==key) person.mount(phone.matches);
+      person.update(w,w.people[s.id],state.follow);
+    }
+    shown=key;
   }
-  let prevInspector='', restorePulse=false;
+  inspector.addEventListener('click',e=>{ if (person.toggle(e)) drawInspector(); });
+  cohortSelect.onchange=()=>{
+    cohort=cohortSelect.value;
+    find('#pulse .legend').innerHTML=cohortLegend(cohort);
+    lastSample=undefined;
+  };
   function select(s:Selection,jump=false) {
     if (s && !(s.kind==='person' ? w.people[s.id] : w.places[s.id])) return;
     if (s && !state.selected) restorePulse=!pulsePanel.classList.contains('collapsed');
@@ -47,7 +65,7 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
       collapse(pulsePanel,true);
       if (phone.matches) collapse(feedPanel,true);
     } else if (state.selected && restorePulse && !phone.matches) collapse(pulsePanel,false);
-    state.selected=s; state.follow=false;
+    state.selected=s; state.follow=false; shown='';
     inspector.hidden=!s;
     view.frameSelection();
     if (s && jump) view.focus(s);
@@ -130,14 +148,17 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
       find('.date small').textContent=fmtDate(w.t);
       find('#weather').innerHTML=svg(icon)+`<div>${c}°C<small>${Math.round(ww.tempC*1.8+32)}°F</small></div>`;
       timeline(find('#timeline'),w.t,play.runs,play.schedule);
-      drawInspector(); lastTime=w.t;
+      lastTime=w.t;
+    }
+    if (now>=nextInspector) { // at most 4 inspector updates per second; sections only touch the DOM when they changed
+      drawInspector(); nextInspector=now+250;
     }
     if (lastFeed!==w.feed.at(-1) || !find('#feed .rows').childElementCount) {
       find('#feed .rows').innerHTML=feed(w.feed);
       lastFeed=w.feed.at(-1);
     }
     if (lastSample!==w.samples.at(-1) || lastRuns!==play.runs.length) {
-      find('#pulse .rows').innerHTML=pulse(w,play.shadow,play.runs,play.compareAt);
+      find('#pulse .rows').innerHTML=pulse(w,play.shadow,play.runs,play.compareAt,cohort);
       const span=w.samples.length>1 ? Math.round((w.samples.at(-1)!.t-w.samples[Math.max(0,w.samples.length-145)].t)/60) : 0;
       find('#pulse small').textContent=span ? span+'h' : '';
       pulsePanel.title=play.shadow ? 'Solid · with scenario / dashed · without' : 'Population trends';

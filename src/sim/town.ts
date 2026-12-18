@@ -287,17 +287,27 @@ function computeAllPairs(w: WorldState) {
 
 const d2 = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z);
 
+// Route costs recur across people and venues. Keep the derived rows out of forks
+// and invalidate on construction. Float64 retains the exact uncached result.
+const distances = new WeakMap<WorldState, { builds: number; rows: Float64Array[] }>();
 /** Road distance between two places (m). */
 export function travelDist(w: WorldState, a: Place, b: Place): number {
   if (a.id === b.id) return 0;
-  if (a.seg === b.seg) return d2(a.roadPt, b.roadPt) + 2;
+  let cache = distances.get(w);
+  if (!cache || cache.builds !== w.counters.builds) {
+    cache = { builds: w.counters.builds, rows: [] };
+    distances.set(w, cache);
+  }
+  const row = cache.rows[a.id] ??= new Float64Array(w.places.length);
+  if (row[b.id]) return row[b.id];
+  if (a.seg === b.seg) return row[b.id] = d2(a.roadPt, b.roadPt) + 2;
   const n = w.nodes.length; const ra = w.roads[a.seg], rb = w.roads[b.seg];
   let best = Infinity;
   for (const ea of [ra.a, ra.b]) for (const eb of [rb.a, rb.b]) {
     const d = d2(a.roadPt, w.nodes[ea]) + w.dist[ea * n + eb] + d2(w.nodes[eb], b.roadPt);
     if (d < best) best = d;
   }
-  return best + 2;
+  return row[b.id] = best + 2;
 }
 
 /** Centre-line route between places: [roadPtA, nodes..., roadPtB] */

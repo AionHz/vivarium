@@ -5,85 +5,81 @@ import { sun } from '../sim/calendar.ts';
 import type { WorldState, Vec2 } from '../sim/types.ts';
 import { actors, type Mode, type Selection } from './actors.ts';
 import { town } from './town.ts';
-
-function precipitation(scene:T.Scene) {
-  const max=5400;
-  const snow=new T.BufferGeometry(), rain=new T.BufferGeometry();
-  const flakes=new T.BufferAttribute(new Float32Array(max*3),3);
-  const drops=new T.BufferAttribute(new Float32Array(max*6),3);
-  snow.setAttribute('position',flakes); rain.setAttribute('position',drops);
-  const points=new T.Points(snow,new T.PointsMaterial({size:2,sizeAttenuation:false,transparent:true,opacity:.75,depthWrite:false}));
-  const lines=new T.LineSegments(rain,new T.LineBasicMaterial({color:0xb0cfea,transparent:true,opacity:.55,depthWrite:false}));
-  points.frustumCulled=lines.frustumCulled=false;
-  scene.add(points,lines);
-  const seed=new Float32Array(max*3);
-  for (let i=0;i<seed.length;i++) seed[i]=Math.random();
-  return (w:WorldState, seconds:number, target:T.Vector3, span:number) => {
-    const ww=w.weather;
-    points.visible=ww.snow>.05; lines.visible=ww.rain>.05;
-    if (!points.visible && !lines.visible) return;
-    const n=Math.floor(max*ww.snow), m=Math.floor(max*ww.rain);
-    const size=span*1.45, h=Math.min(85,span*.37);
-    for (let i=0;i<Math.max(n,m);i++) {
-      const x=target.x+((seed[i*3]+ww.wind*seconds*4/size)%1-.5)*size;
-      const z=target.z+(seed[i*3+1]-.5)*size;
-      const y=seed[i*3+2]*h;
-      if (i<n) flakes.setXYZ(i,x+Math.sin(i+seconds),h-(y+seconds*2.4)%h,z);
-      if (i<m) {
-        const top=h-(y+seconds*21)%h;
-        drops.setXYZ(2*i,x,top,z); drops.setXYZ(2*i+1,x+.35,top-2,z);
-      }
-    }
-    snow.setDrawRange(0,n); rain.setDrawRange(0,2*m);
-    flakes.needsUpdate=drops.needsUpdate=true;
-  };
-}
+import { precipitation } from './weather.ts';
 
 export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>void) {
   const {minX,maxX,minZ,maxZ}=w.bounds;
   const span=Math.max(maxX-minX,maxZ-minZ);
   const scene=new T.Scene(), camera=new T.OrthographicCamera(-1,1,1,-1,1,span*4);
+  const input=camera.clone();
   const renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
   const canvas=renderer.domElement;
   canvas.setAttribute('aria-label',w.cityName+' · drag to pan, right-drag to rotate, scroll to zoom');
   root.append(canvas);
+  renderer.toneMapping=T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure=1.06;
   renderer.shadowMap.enabled=true;
   renderer.shadowMap.type=T.PCFShadowMap;
   renderer.shadowMap.autoUpdate=false;
-  const controls=new MapControls(camera,canvas);
+  const controls=new MapControls(input,canvas);
   controls.maxPolarAngle=1.22; controls.minPolarAngle=.16;
-  controls.enableDamping=true; controls.dampingFactor=.14; controls.zoomToCursor=true;
+  controls.zoomToCursor=true;
   controls.screenSpacePanning=false;
+  // Direct controls set the goal. The rendered camera follows it with a critically
+  // damped spring, including while simulation playback is paused.
+  const focusPoint=new T.Vector3(), focusVelocity=new T.Vector3();
+  const orbit=new T.Vector3(), orbitVelocity=new T.Vector3(), orbitGoal=new T.Vector3();
+  const delta=new T.Vector3(), change=new T.Vector3(), spherical=new T.Spherical();
+  let lastFrame=performance.now();
+  function spring(value:T.Vector3,velocity:T.Vector3,goal:T.Vector3,dt:number) {
+    const frequency=18, decay=Math.exp(-frequency*dt);
+    delta.copy(value).sub(goal);
+    change.copy(velocity).addScaledVector(delta,frequency).multiplyScalar(dt);
+    value.copy(goal).addScaledVector(delta.add(change),decay);
+    velocity.addScaledVector(change,-frequency).multiplyScalar(decay);
+  }
   const landscape=town(scene,w), crowd=actors(scene,w), weather=precipitation(scene);
-  const hemi=new T.HemisphereLight(0xf2f8ff,0x9d8f85), key=new T.DirectionalLight();
+  const hemi=new T.HemisphereLight(0xd7eaff,0x9d8f85), key=new T.DirectionalLight();
   key.castShadow=true; key.shadow.mapSize.set(2048,2048);
-  Object.assign(key.shadow.camera,{left:-span/2,right:span/2,top:span/2,bottom:-span/2,near:10,far:span*2.5});
+  Object.assign(key.shadow.camera,{near:10,far:span*3});
   key.shadow.camera.updateProjectionMatrix();
-  key.shadow.normalBias=.23; key.shadow.bias=-.00025;
-  scene.add(hemi,key);
+  key.shadow.bias=-.00018;
+  scene.add(hemi,key,key.target);
   const sky=new T.Color(), haze=new T.Fog(0xffffff,span*1.47,span*2.27);
   scene.background=sky; scene.fog=haze;
-  const peach=new T.Color(0xf5b09b), blue=new T.Color(0xbddaf0), noon=new T.Color(0xfff1d6);
-  const moon=new T.Color(0x8daeff), warm=new T.Color(0xffaa68), ambient=new T.Color(0xe6f2ff);
+  const peach=new T.Color(0xe7a090), blue=new T.Color(0xb7d3eb), noon=new T.Color(0xffe9c6);
+  const moon=new T.Color(0x9bb9ff), warm=new T.Color(0xffa86b), ambient=new T.Color(0xd9ebff), groundDay=new T.Color(0xaf9e8c);
+  const direction=new T.Vector3();
   let lastTime=-1, lastShadow=-1, places=w.places.length, builds=w.counters.builds, near=false;
+  let shadowExtent=0, lights=0;
   function illuminate() {
     const s=sun(w.t), day=T.MathUtils.smoothstep(s.elev,-9,14);
-    const dusk=Math.exp(-Math.pow(s.elev/7,2)), cloud=w.weather.cloud;
-    const darkness=1-T.MathUtils.smoothstep(s.elev,-5,5);
+    const dusk=Math.exp(-Math.pow((s.elev-1.5)/7,2)), cloud=w.weather.cloud;
+    const darkness=1-T.MathUtils.smoothstep(s.elev,-5,4.5);
     crowd.headlights(darkness);
-    const lights=w.outage ? 0 : darkness;
-    sky.setHex(0x1b2948).lerp(blue,day).lerp(peach,dusk*.68);
+    lights=w.outage ? 0 : darkness;
+    sky.setHex(0x182642).lerp(blue,day).lerp(peach,dusk*.48);
     haze.color.copy(sky);
-    key.color.copy(moon).lerp(noon,day).lerp(warm,dusk*.9);
-    key.intensity=(.48+1.73*day+dusk*.55)*(1-cloud*.45);
-    hemi.color.setHex(0x849cd6).lerp(ambient,day);
-    hemi.intensity=.62+day*1.23;
-    landscape.update(w.weather.snowDepth,lights,near);
-    if (lastShadow<0 || w.t-lastShadow>=8) {
-      key.position.set(span*1.05*Math.sin(s.az),span*1.05*Math.max(.28,Math.tan(s.elev*Math.PI/180)),span*1.05*Math.cos(s.az));
-      renderer.shadowMap.needsUpdate=true; lastShadow=w.t;
-    }
-    lastTime=w.t;
+    key.color.copy(moon).lerp(noon,day).lerp(warm,dusk*.82);
+    key.intensity=(.30+2.08*day+dusk*.66)*(1-cloud*.55);
+    hemi.color.setHex(0x8fa8e1).lerp(ambient,day);
+    hemi.groundColor.setHex(0x607298).lerp(groundDay,day);
+    hemi.intensity=.53+day*(1.04+cloud*.38);
+    direction.set(Math.sin(s.az),Math.max(.24,Math.tan(s.elev*Math.PI/180)),Math.cos(s.az)).multiplyScalar(span*1.05);
+  }
+  function shadow() {
+    const half=Math.min(span*.89,Math.max(32,Math.hypot(width,height)/camera.zoom*.66/Math.cos(orbit.y)));
+    const moved=Math.abs(focusPoint.x-key.target.position.x)+Math.abs(focusPoint.z-key.target.position.z);
+    if (lastShadow>=0 && w.t-lastShadow<8 && moved<shadowExtent*.14 && Math.abs(half-shadowExtent)<shadowExtent*.12) return;
+    shadowExtent=half;
+    key.target.position.copy(focusPoint);
+    key.position.copy(focusPoint).add(direction);
+    const frustum=key.shadow.camera;
+    Object.assign(frustum,{left:-half,right:half,top:half,bottom:-half});
+    frustum.updateProjectionMatrix();
+    key.shadow.normalBias=T.MathUtils.clamp(half/1050,.035,.24);
+    renderer.shadowMap.needsUpdate=true;
+    lastShadow=w.t;
   }
   const offset=new T.Vector3(), ray=new T.Raycaster(), pointer=new T.Vector2();
   let width=0,height=0,fit=1,portrait=false;
@@ -91,34 +87,61 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   // The phone inspector covers the lower part of the map. Keep the focus point
   // in the visible strip between the header and the inspector, including follow.
   function frameSelection() {
-    if (phone.matches && state.selected) camera.setViewOffset(width,height,0,height*.19,width,height);
-    else if (camera.view?.enabled) camera.clearViewOffset();
+    for (const lens of [camera,input]) {
+      if (phone.matches && state.selected) lens.setViewOffset(width,height,0,height*.19,width,height);
+      else if (lens.view?.enabled) lens.clearViewOffset();
+    }
   }
   function resize() {
-    const original=camera.zoom/fit;
+    const original=input.zoom/fit;
     const wasPortrait=portrait;
     width=innerWidth; height=innerHeight;
     portrait=height>width*1.25;
     renderer.setPixelRatio(Math.min(devicePixelRatio,1.75)); renderer.setSize(width,height);
-    Object.assign(camera,{left:-width/2,right:width/2,top:height/2,bottom:-height/2});
+    for (const lens of [camera,input]) Object.assign(lens,{left:-width/2,right:width/2,top:height/2,bottom:-height/2});
+    const previous=fit;
     fit=portrait ? Math.min(width/((maxZ-minZ)*.79),height/(span*.86)) :
       Math.min(width/(span*.89),height/((maxZ-minZ)*.70));
     controls.minZoom=fit*.57; controls.maxZoom=height/22;
-    camera.zoom=fit*original; camera.updateProjectionMatrix();
+    input.zoom=T.MathUtils.clamp(fit*original,controls.minZoom,controls.maxZoom);
+    orbit.x+=Math.log(fit/previous);
+    camera.zoom=Math.exp(orbit.x);
+    camera.updateProjectionMatrix();
+    input.updateProjectionMatrix();
     frameSelection();
-    if (portrait!==wasPortrait && Math.abs(original-1)<.01) overview();
+    if (portrait!==wasPortrait && Math.abs(original-1)<.01) overview(true);
+    lastShadow=-1;
   }
-  function overview() {
+  function overview(instant=false) {
     controls.target.set(0,0,0);
-    if (portrait) camera.position.set(span*.78,span*1.32,span*.05);
-    else camera.position.set(span*.48,span*.93,span*1.12);
-    camera.zoom=fit; camera.updateProjectionMatrix(); controls.update();
+    if (portrait) input.position.set(span*.78,span*1.32,span*.05);
+    else input.position.set(span*.48,span*.93,span*1.12);
+    input.zoom=fit; input.updateProjectionMatrix(); controls.update();
+    if (instant) updateCamera(0,true);
+  }
+  function updateCamera(dt:number,instant=false) {
+    const radius=offset.copy(input.position).sub(controls.target).length();
+    const pitch=controls.getPolarAngle()-.20*T.MathUtils.smoothstep(input.zoom/fit,2,7.5);
+    const azimuth=controls.getAzimuthalAngle();
+    const angle=azimuth+Math.round((orbit.z-azimuth)/(2*Math.PI))*2*Math.PI;
+    orbitGoal.set(Math.log(input.zoom),Math.max(.16,pitch),angle);
+    if (instant) {
+      focusPoint.copy(controls.target); orbit.copy(orbitGoal);
+      focusVelocity.setScalar(0); orbitVelocity.setScalar(0);
+    } else {
+      spring(focusPoint,focusVelocity,controls.target,dt);
+      spring(orbit,orbitVelocity,orbitGoal,dt);
+    }
+    camera.zoom=Math.exp(orbit.x);
+    camera.position.setFromSpherical(spherical.set(radius,orbit.y,orbit.z)).add(focusPoint);
+    camera.lookAt(focusPoint);
+    camera.updateProjectionMatrix();
   }
   function center(pos:Vec2) {
-    offset.set(pos.x,0,pos.z).sub(controls.target); camera.position.add(offset); controls.target.add(offset);
+    offset.set(pos.x,0,pos.z).sub(controls.target); input.position.add(offset); controls.target.add(offset);
   }
   const state={mode:'activity' as Mode, topic:0, selected:null as Selection, follow:false};
-  resize(); overview(); window.addEventListener('resize',resize);
+  resize(); overview(true); window.addEventListener('resize',resize);
   const tip=document.createElement('div');
   tip.className='glass tooltip'; tip.hidden=true; root.append(tip);
   function hit(x:number,y:number):Selection {
@@ -157,7 +180,6 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     if (multi || e.button!==0 || Math.hypot(startX-e.clientX,startY-e.clientY)>5) return;
     onPick(hit(e.clientX,e.clientY));
   });
-  let seconds=0;
   function sync() {
     landscape.sync(); places=w.places.length; builds=w.counters.builds;
     lastTime=lastShadow=-1;
@@ -166,34 +188,46 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     state, sync, frameSelection, beforeStep:crowd.beforeStep,
     overview,
     zoom(factor:number) {
-      camera.zoom=T.MathUtils.clamp(camera.zoom*factor,controls.minZoom,controls.maxZoom);
-      camera.updateProjectionMatrix();
+      input.zoom=T.MathUtils.clamp(input.zoom*factor,controls.minZoom,controls.maxZoom);
+      input.updateProjectionMatrix();
     },
     focus(s:NonNullable<Selection>) {
       const target=s.kind==='person' ? crowd.anchor(s.id) : w.places[s.id];
       center(target);
-      camera.zoom=Math.max(camera.zoom,height/115);
+      input.zoom=Math.max(input.zoom,height/115);
       if (phone.matches && 'w' in target) {
         const available=Math.min(width*.88,height*.31);
-        camera.zoom=Math.min(camera.zoom,available/Math.hypot(target.w,target.d));
+        input.zoom=Math.min(input.zoom,available/Math.hypot(target.w,target.d));
       }
-      camera.updateProjectionMatrix();
+      input.zoom=T.MathUtils.clamp(input.zoom,controls.minZoom,controls.maxZoom);
+      input.updateProjectionMatrix();
     },
     draw(alpha:number,dt:number) {
       if (places!==w.places.length || builds!==w.counters.builds) sync();
-      if (near!==(camera.zoom>.96)) { near=!near; lastTime=lastShadow=-1; }
-      if (lastTime!==w.t) illuminate();
-      const radius=state.follow ? Infinity : 40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(controls.getPolarAngle()));
-      crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,controls.target,radius);
       controls.update();
+      const now=performance.now();
+      updateCamera(Math.min(.075,(now-lastFrame)/1000));
+      lastFrame=now;
+      const stepped=lastTime!==w.t, lodChanged=near!==(camera.zoom>.96);
+      near=camera.zoom>.96;
+      if (stepped) {
+        illuminate();
+        landscape.residents();
+        lastTime=w.t;
+      }
+      if (stepped || lodChanged) landscape.update(w.weather.snowDepth,lights,near);
+      if (lodChanged) lastShadow=-1;
+      landscape.mood(state.mode==='mood');
+      shadow();
+      const radius=40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
+      crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,focusPoint,radius);
       if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {
         const target=controls.target;
         offset.set(T.MathUtils.clamp(target.x,minX,maxX)-target.x,0,T.MathUtils.clamp(target.z,minZ,maxZ)-target.z);
-        target.add(offset); camera.position.add(offset);
+        target.add(offset); input.position.add(offset);
       }
-      seconds+=dt;
-      weather(w,seconds,controls.target,Math.max(width,height)/camera.zoom);
+      weather(w.weather,dt,focusPoint,Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
       renderer.render(scene,camera);
     },
   };
