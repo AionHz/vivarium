@@ -1,6 +1,7 @@
 // Procedural low-poly asset kit. CONTRACT — keep these exports and signatures stable.
 // Units: meters. Ground is y=0. Buildings face +Z (front door on the +Z side), centred on the origin.
 import * as THREE from 'three';
+import type { Place } from '../sim/types.ts';
 
 export type BuildingKind =
   | 'house' | 'apartment' | 'school' | 'church' | 'clinic' | 'townhall' | 'police'
@@ -23,6 +24,19 @@ const cream = 0xffefd4, slate = 0x354759, red = 0xbd493f, gold = 0xffbd52;
 const iron = 0x465660, timber = 0x87543d, silver = 0xb8c6c6, white = 0xffffff;
 type Point = [number, number, number];
 const signs = [-1, 1];
+const front = (kind: Place['kind'], depth: number) => kind==='gas' ? -depth*.11 :
+  depth/2 - (kind==='school' || kind==='daycare' ? 2 : 0);
+const garageDoor = (kind: Place['kind'], width: number, seed: number) =>
+  (kind==='house' || (kind==='farm' && !(seed&1))) && !!(seed&2) && width>=8;
+
+// The simulation routes to the sidewalk. These are the matching model entrances.
+export const buildingFacing = (p: Place) => p.kind==='farm' ? (p.roadPt.z>p.z ? 0 : Math.PI) : p.rot;
+export function buildingEntrance(p: Place) {
+  const facing=buildingFacing(p), forward=Math.cos(facing);
+  const x=garageDoor(p.kind,p.w,p.seed) ? -p.w*.16 : 0;
+  const z=front(p.kind,p.d)+.29;
+  return {x:p.x+x*forward,z:p.z+z*forward};
+}
 
 // Bake transforms and flat normals once. Each batch becomes a single draw call.
 class Batch {
@@ -63,8 +77,8 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
   const box = solid.box.bind(solid);
   const roof = roofs.box.bind(roofs,white);
   const wall = barn ? 0xb84d40 : k==='clinic' ? 0xf5faf7 : k==='police' ? 0xc8d4d9 : spec.color;
-  const front = k==='gas' ? -d*.11 : k==='daycare' || k==='school' ? b-2 : b;
-  const depth = b+front, mid = (front-b)/2;
+  const facade = front(k,d);
+  const depth = b+facade, mid = (facade-b)/2;
   const shopColors = { cafe:0x357967, diner:0xe45c49, restaurant:0x993643, bar:0xc764af,
     shop:0xe7a536, salon:0xb78bc6, hardware:0xd9692c, grocery:0x539556, cinema:0xb22339 };
   const accent = shopColors[k as keyof typeof shopColors];
@@ -137,9 +151,9 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
   function pane(x:number,y:number,z:number,width:number,height:number,angle:number) {
     glass.add(new THREE.PlaneGeometry(width,height).rotateY(angle),white,x,y,z);
   }
-  const garage = home && !!(seed&2) && w>=8;
+  const garage = garageDoor(k,w,seed);
   const entry = garage ? -w*.16 : 0;
-  if(!barn) door(entry,front,home ? 1.05 : 1.65);
+  if(!barn) door(entry,facade,home ? 1.05 : 1.65);
   // Recessed-looking window frames and sills. Limit the number of bays on large blocks.
   const nx=Math.min(8,Math.max(3,Math.floor(w/3))), nz=Math.min(6,Math.max(2,Math.floor(depth/3)));
   const office=k==='office', balcony=k==='apartment';
@@ -149,12 +163,12 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
       const x=(i+.5)*w/nx-a, ww=w/nx*(office ? .9 : .57);
       if(!chrome) pane(x,y,-b-.04,ww,wh,Math.PI);
       if(barn || (f===0 && (accent || Math.abs(x-entry)<ww/2+1 || (garage && x>0)))) continue;
-      pane(x,y,front+.06,ww,wh,0);
-      if(!office) box(cream,x,y-wh/2,front+.1,ww+.24,.13,.29);
+      pane(x,y,facade+.06,ww,wh,0);
+      if(!office) box(cream,x,y-wh/2,facade+.1,ww+.24,.13,.29);
       if(balcony && f>0 && i%2===(seed&1)) {
-        box(cream,x,y-1.42,front+.52,ww+.8,.18,1.1);
-        box(slate,x,y-.63,front+1,ww+.76,.13,.12);
-        for(const s of signs) box(slate,x+s*(ww/2+.32),y-1,front+1,.1,.8,.1);
+        box(cream,x,y-1.42,facade+.52,ww+.8,.18,1.1);
+        box(slate,x,y-.63,facade+1,ww+.76,.13,.12);
+        for(const s of signs) box(slate,x+s*(ww/2+.32),y-1,facade+1,.1,.8,.1);
       }
     }
     if(!chrome) for(const s of signs) for(let i=0;i<nz;i++) {
@@ -296,7 +310,7 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
       box(0xad4645,x+1.24,8.15,b+.56,2.5,1.42,.09);
       for(let i=0;i<3;i++) box(cream,x+1.24,7.7+i*.4,b+.56,2.51,.15,.11);
       box(slate,x+.51,8.45,b+.56,1.03,.85,.14);
-      box(red,0,2.86,front+.82,w*.35,.38,1.88);
+      box(red,0,2.86,facade+.82,w*.35,.38,1.88);
     } else {
       const colors=[red,gold,0x5c9c8a,0x748bc1];
       for(let i=-9;i<=9;i++) if(Math.abs(i)>1) box(colors[Math.abs(i)%4],i*w/19,.53,b,.31,1.06,.15);

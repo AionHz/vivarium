@@ -5,7 +5,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { ACTIVITY_COLOR } from '../sim/data.ts';
 import { isVisible } from '../sim/world.ts';
 import type { AnimalKind, Person, Rel, Vec2, WorldState } from '../sim/types.ts';
-import { animalGeometry, carGeometry, personGeometry } from './assets.ts';
+import { animalGeometry, buildingEntrance, carGeometry, personGeometry } from './assets.ts';
 
 export type Mode = 'activity' | 'mood' | 'group' | 'topic';
 export type Selection = { kind:'person' | 'place'; id:number } | null;
@@ -107,17 +107,27 @@ function walkingMaterial() {
   return material;
 }
 
-interface Pose extends Vec2 { fromX:number; fromZ:number; visible:boolean; driving:boolean; drawn:boolean; path?:number[]; start:number; end:number; heading:number }
+interface Pose extends Vec2 {
+  fromX:number; fromZ:number; visible:boolean; driving:boolean; drawn:boolean;
+  fromPlace:number; rider:boolean; path?:number[]; start:number; end:number; heading:number;
+}
 function capture(list:Vec2[], poses:Pose[]) {
   for (let i=0;i<list.length;i++) {
     const p=list[i];
-    const pos=poses[i] ??= {x:p.x,z:p.z,fromX:0,fromZ:0,visible:false,driving:false,drawn:false,start:0,end:0,heading:0};
+    const pos=poses[i] ??= {x:p.x,z:p.z,fromX:0,fromZ:0,visible:false,driving:false,drawn:false,
+      fromPlace:-1,rider:false,start:0,end:0,heading:0};
     pos.fromX=p.x; pos.fromZ=p.z;
   }
 }
 function move(pos:Pose, p:Vec2, alpha:number) {
   pos.x=pos.fromX+(p.x-pos.fromX)*alpha;
   pos.z=pos.fromZ+(p.z-pos.fromZ)*alpha;
+}
+
+function walkBetween(pos:Pose, fromX:number, fromZ:number, toX:number, toZ:number, alpha:number) {
+  const dx=toX-fromX, dz=toZ-fromZ;
+  pos.x=fromX+dx*alpha; pos.z=fromZ+dz*alpha;
+  pos.heading=Math.atan2(dx,dz);
 }
 
 // A driver can traverse several blocks in a single simulation minute. Interpolate
@@ -206,6 +216,7 @@ export function actors(scene:T.Scene,w:WorldState) {
     for (let i=0;i<w.people.length;i++) {
       const p=w.people[i], pos=poses[i];
       pos.visible=isVisible(w,p); pos.driving=p.mode==='travel' && p.driving;
+      pos.fromPlace=p.mode==='at' ? p.placeId : -1;
       pos.path=p.mode==='travel' ? p.path : undefined;
       pos.start=p.pathPos; pos.end=p.pathLen;
     }
@@ -217,7 +228,24 @@ export function actors(scene:T.Scene,w:WorldState) {
   // the follow camera at their building until they reappear on the street.
   function anchor(id:number) {
     const pose=poses[id], p=w.people[id];
+    if (pose.rider && poses[p.caregiver]) return poses[p.caregiver];
     return !pose.drawn && p.mode==='at' && !isVisible(w,p) ? w.places[p.placeId] : pose;
+  }
+  function animate(pos:Pose,p:Person,driving:boolean,alpha:number) {
+    if (!driving && pos.fromPlace>=0 && p.mode==='travel' && p.path.length>=2 && p.pathPos===0) {
+      const place=w.places[pos.fromPlace];
+      const from=pos.visible ? {x:pos.fromX,z:pos.fromZ} : buildingEntrance(place);
+      walkBetween(pos,from.x,from.z,p.path[0],p.path[1],alpha);
+    } else if (!driving && p.mode==='at' && pos.path?.length && pos.visible) {
+      // Finish the sidewalk route, then cover the last stretch to the actual doorway.
+      const sidewalkShare=.76;
+      if (alpha<sidewalkShare) travel(pos,p,alpha/sidewalkShare);
+      else {
+        const place=w.places[p.placeId], end=place.outdoor ? p : buildingEntrance(place);
+        const n=pos.path.length;
+        walkBetween(pos,pos.path[n-2],pos.path[n-1],end.x,end.z,(alpha-sidewalkShare)/(1-sidewalkShare));
+      }
+    } else travel(pos,p,alpha);
   }
   return {
     beforeStep, anchor,
@@ -241,10 +269,11 @@ export function actors(scene:T.Scene,w:WorldState) {
       for (let i=0;i<w.people.length;i++) {
         const p=w.people[i], pos=poses[i];
         pos.drawn=isVisible(w,p) || (pos.visible && alpha<1 && p.alive);
-        if (!pos.drawn) continue;
-        travel(pos,p,alpha);
-        if (Math.abs(pos.x-center.x)>radius || Math.abs(pos.z-center.z)>radius) continue;
         const driving=(p.mode==='travel' && p.driving) || (pos.driving && alpha<1);
+        pos.rider=pos.drawn && driving && p.caregiver>=0;
+        if (!pos.drawn || pos.rider) continue;
+        animate(pos,p,driving,alpha);
+        if (Math.abs(pos.x-center.x)>radius || Math.abs(pos.z-center.z)>radius) continue;
         if (driving) {
           if (mpp<=2.4) cars.put(pos.x,.12,pos.z,pos.heading,1,carColor(p.id));
           if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,2.65,undefined,5.25);
@@ -256,8 +285,10 @@ export function actors(scene:T.Scene,w:WorldState) {
           }
         } else if (mpp<=1.55) {
           const size=p.age<5 ? .59 : p.age<13 ? .78 : 1;
-          const gait=Math.abs(pos.x-pos.fromX)+Math.abs(pos.z-pos.fromZ)>.005 && p.mode==='travel' ?
-            Math.max(0,p.pathPos-Math.hypot(p.x-pos.x,p.z-pos.z))+p.id*.81 : -1;
+          const stride=Math.hypot(p.x-pos.x,p.z-pos.z);
+          const walking=p.mode==='travel' ? Math.max(0,p.pathPos-stride) : pos.path ? pos.start+stride : -1;
+          const gait=walking>=0 && Math.abs(p.x-pos.fromX)+Math.abs(p.z-pos.fromZ)>.005 ?
+            walking+p.id*.81 : -1;
           body.put(pos.x,.12,pos.z,pos.heading,size,p.shirt,size,gait);
           head.put(pos.x,.12,pos.z,pos.heading,size,p.skin,size,gait);
           if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,size*1.23);
@@ -274,18 +305,18 @@ export function actors(scene:T.Scene,w:WorldState) {
       body.flush(); head.flush(); cars.flush(); contact.flush();
       dots.setDrawRange(0,count);
       markers.visible=count>0;
-      if (count) dots.attributes.position.needsUpdate=dots.attributes.color.needsUpdate=true;
-      dotMat.uniforms.size.value=dpr*(mpp>1.55 ? 5.5 : mpp>.9 ? 8 : 10);
+      if (count) uploadPoints(dots,count);
+      dotMat.uniforms.size.value=dpr*T.MathUtils.lerp(10,5.5,T.MathUtils.smoothstep(mpp,.65,1.75));
       dotMat.uniforms.opacity.value=markerFade;
       lamps.setDrawRange(0,lit);
       lampPoints.visible=lit>0;
-      if (lit) lamps.attributes.position.needsUpdate=lamps.attributes.color.needsUpdate=true;
+      if (lit) uploadPoints(lamps,lit);
       lampMat.uniforms.power.value=lampPower*.96;
       lampMat.uniforms.size.value=dpr*4.6;
       for (const batch of wildlife.values()) batch.mesh.count=0;
       if (mpp<=1.55) for (let i=0;i<w.animals.length;i++) {
         const a=w.animals[i], pos=animals[i];
-        if (a.state==='gone') continue;
+        if (a.state==='gone' || a.state==='inside') continue;
         move(pos,a,alpha);
         if (Math.abs(pos.x-center.x)>radius || Math.abs(pos.z-center.z)>radius) continue;
         let batch=wildlife.get(a.kind);
@@ -325,13 +356,18 @@ export function actors(scene:T.Scene,w:WorldState) {
         arc.visible=true;
       }
     },
-    pick(camera:T.Camera, x:number, y:number, mpp:number) {
+    pick(camera:T.Camera, x:number, y:number, mpp:number, ray:T.Ray, occlusion:number) {
       let distance=11, id=-1;
       for (let i=0;i<poses.length;i++) {
         const p=poses[i];
-        if (!p.drawn) continue;
-        for (const h of mpp>.20 ? [1,2.45+mpp*4] : [1]) {
-          screen.set(p.x,h,p.z).project(camera);
+        if (!p.drawn || p.rider) continue;
+        const personHeight=1;
+        const markerHeight=2.45+mpp*4;
+        for (let j=0;j<(mpp>.24 ? 2 : 1);j++) {
+          screen.set(p.x,j===0 ? personHeight : markerHeight,p.z);
+          const depth=screen.sub(ray.origin).dot(ray.direction);
+          if (depth>occlusion) continue;
+          screen.add(ray.origin).project(camera);
           const d=Math.hypot((screen.x-x)*innerWidth/2,(screen.y-y)*innerHeight/2);
           if (d<distance) { id=i; distance=d; }
         }
@@ -339,4 +375,13 @@ export function actors(scene:T.Scene,w:WorldState) {
       return id;
     },
   };
+}
+
+function uploadPoints(geometry:T.BufferGeometry,count:number) {
+  for (const name of ['position','color']) {
+    const attribute=geometry.getAttribute(name) as T.BufferAttribute;
+    attribute.clearUpdateRanges();
+    attribute.addUpdateRange(0,count*attribute.itemSize);
+    attribute.needsUpdate=true;
+  }
 }

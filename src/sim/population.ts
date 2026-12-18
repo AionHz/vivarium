@@ -115,10 +115,14 @@ export function makeHousehold(w: WorldState, rng: Rng, type: number, home: Place
     const a = mk(ageAdult(rng, 21, 34)); const b = mk(ageAdult(rng, 21, 34), undefined, pick(rng, LAST));
     out.push(a, b); link(w, a.id, b.id, { fam: 0.8, aff: range(rng, 0.1, 0.7) });
   } else {
-    const ps = couple(40, 58); if (chance(rng, 0.5)) kids(ps, int(rng, 1, 2));
-    const g = mk(ageAdult(rng, 72, 92), undefined, chance(rng, 0.5) ? last : pick(rng, LAST));
+    const ps = couple(40, 58); const n = out.length; if (chance(rng, 0.5)) kids(ps, int(rng, 1, 2));
+    // an elderly parent of ONE spouse moves in: their child, an in-law, and grandchildren under the same roof
+    const own = ps[Math.floor(rand(rng) * ps.length)];
+    const g = mk(Math.min(98, Math.max(ageAdult(rng, 72, 92), own.age + int(rng, 20, 36))), undefined, own === ps[0] || chance(rng, 0.5) ? own.last : pick(rng, LAST));
     out.push(g);
-    for (const p of ps) link(w, p.id, g.id, { fam: 1, aff: range(rng, 0.3, 0.8), kin: 'parent' }, { kin: 'child' });
+    link(w, own.id, g.id, { fam: 1, aff: range(rng, 0.3, 0.8), kin: 'parent' }, { kin: 'child' });
+    for (const p of ps) if (p !== own) link(w, p.id, g.id, { fam: 0.9, aff: range(rng, 0, 0.6), kin: 'in-law' }, { kin: 'in-law' });
+    for (const k of out.slice(n)) if (k !== g) link(w, k.id, g.id, { fam: 1, aff: range(rng, 0.4, 0.9), kin: 'grandparent' }, { kin: 'grandchild' });
   }
   // money: savings + caregivers for toddlers
   for (const p of out) p.money = p.age < 18 ? range(rng, 5, 80) : range(rng, 300, 6000) * (p.age > 45 ? 2 : 1);
@@ -153,7 +157,7 @@ export function makeJob(place: Place, s: JobSpec, rng: Rng): Job {
 function assignJobs(w: WorldState, rng: Rng) {
   const adults = shuffle(rng, w.people.filter((p) => p.age >= 18 && p.unemployedSince !== -2));
   const seekers = adults.filter((p) => {
-    const a = p.age; const pr = a < 25 ? 0.62 : a < 55 ? 0.82 : a < 65 ? 0.6 : a < 75 ? 0.14 : 0.03;
+    const a = p.age; const pr = a < 25 ? 0.62 : a < 55 ? 0.82 : a < 65 ? 0.6 : a < 75 ? 0.14 : a < 80 ? 0.03 : 0; // BLS: few past 80 still work
     return chance(rng, pr);
   });
   // Size the city's basic employers (offices, plants, hospital) to its labour force: ~96% of seekers get a local job
@@ -182,7 +186,7 @@ function assignJobs(w: WorldState, rng: Rng) {
   // high-skill roles prefer older + conscientious candidates
   const skilled = new Set(['Doctor', 'Principal', 'Plant manager', 'Mayor', 'Accountant', 'Software dev', 'Store manager', 'Teacher', 'Nurse', 'Pastor']);
   slots.sort((a, b) => Number(skilled.has(b.s.role)) - Number(skilled.has(a.s.role)));
-  const pool = seekers.slice().sort((a, b) => b.traits.C + b.age / 100 - (a.traits.C + a.age / 100));
+  const pool = seekers.slice().sort((a, b) => b.traits.C + Math.min(b.age, 60) / 100 - (a.traits.C + Math.min(a.age, 60) / 100)); // experience counts up to ~60, not past it
   for (const sl of slots) {
     if (!pool.length) break;
     const idx = skilled.has(sl.s.role) ? pool.findIndex((p) => p.age >= 26) : pool.length - 1 - Math.floor(rand(rng) * Math.min(pool.length, 30));
@@ -261,8 +265,10 @@ function seedAnimals(w: WorldState, rng: Rng) {
     const adult = members.find((p) => p.age >= 14) ?? members[0];
     const home = w.places[adult.home];
     const yard = { x: home.x + Math.sin(home.rot) * (home.d / 2 + 4), z: home.z + Math.cos(home.rot) * (home.d / 2 + 4) };
-    if (chance(rng, home.kind === 'apartment' ? 0.15 : 0.4)) adult.dog = addAnimal(w, rng, 'dog', yard.x, yard.z, adult.id, pick(rng, DOG_NAMES)).id;
-    if (chance(rng, 0.28)) addAnimal(w, rng, 'cat', yard.x, yard.z, adult.id, pick(rng, CAT_NAMES));
+    const flat = home.kind === 'apartment';
+    if (chance(rng, flat ? 0.15 : 0.4)) { const d = addAnimal(w, rng, 'dog', yard.x, yard.z, adult.id, pick(rng, DOG_NAMES)); d.indoor = flat; adult.dog = d.id; }
+    // most US pet cats are kept indoors (AVMA: roughly a third go outside); flats' cats never do
+    if (chance(rng, 0.28)) { const c = addAnimal(w, rng, 'cat', yard.x, yard.z, adult.id, pick(rng, CAT_NAMES)); c.indoor = flat || c.id % 3 !== 0; }
   }
   const wd = w.woods;
   for (let i = 0; i < 7; i++) addAnimal(w, rng, 'deer', wd.x + range(rng, -wd.w / 3, wd.w / 3), wd.z + range(rng, -wd.d / 3, wd.d / 4));

@@ -1,10 +1,9 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { isOpen } from '../sim/brain.ts';
 import { ROAD_HALF } from '../sim/town.ts';
 import { makeRng, rand } from '../sim/rng.ts';
 import type { Place, WorldState } from '../sim/types.ts';
-import { buildBuilding, carGeometry, paint, propGeometry, treeGeometry } from './assets.ts';
+import { buildBuilding, buildingEntrance, buildingFacing, carGeometry, paint, propGeometry, treeGeometry } from './assets.ts';
 import { carColor, contactShadows, Crowd, moodColor } from './actors.ts';
 
 const snow = new T.Color(0xf2f7fc);
@@ -48,9 +47,6 @@ class Stamps {
     return mesh;
   }
 }
-
-// The farm records use lot orientation. The models face +Z towards their road.
-const facing=(p:Place)=>p.kind==='farm' ? (p.roadPt.z>p.z ? 0 : Math.PI) : p.rot;
 
 const worldSurface=`
   #include <begin_vertex>
@@ -121,7 +117,6 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
         treeBank.push([river.x+side*(river.w/2+4+random()*6),z]);
     }
   }
-  for (let i=0;i<350;i++) water.add(river.x+(random()-.5)*river.w,middle+(random()-.5)*riverLength,1+random()*2,4+random()*14,.032,random()>.5?0x539bb2:0x438ba7);
   const props = new Map<Prop, Stamps>();
   function prop(kind: Prop, x: number, z: number, scale = 1, angle = 0) {
     let stamps = props.get(kind);
@@ -213,11 +208,11 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   }
   for (const p of w.places) {
     if (p.vacantLot) continue;
-    const dir = Math.cos(facing(p));
+    const dir = Math.cos(buildingFacing(p));
     if (p.kind === 'park') {
       paths.add(p.x, p.z, 4, p.d,.029);
       paths.add(p.x, p.z, p.w, 4,.029);
-      paths.add(p.x, p.z, 17, 17,.029,0xf1e4d3, Math.PI/4);
+      paths.add(p.x, p.z, 17, 17,.032,0xf1e4d3, Math.PI/4);
       prop('fountain', p.x, p.z, 1.5);
       prop('playground', p.x+18,p.z-17,1.4);
       prop('xmasTree',p.x-12,p.z+10,1.65);
@@ -229,17 +224,16 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
       }
     } else {
       const curb=p.roadPt.z-dir*ROAD_HALF;
-      const inset=p.kind==='school' || p.kind==='daycare' ? 2 : 0;
-      const len=(curb-p.z)*dir-p.d/2+inset;
+      const entry=buildingEntrance(p);
+      const len=(curb-entry.z)*dir;
       const garage=p.kind==='house' && !!(p.seed&2);
-      const entry=garage ? p.x-dir*p.w*.16 : p.x;
-      if (len>0) paths.add(entry,curb-dir*len/2,p.kind==='house' ? 1.75 : 4,len,.035);
+      if (len>0) paths.add(entry.x,curb-dir*len/2,p.kind==='house' ? 1.75 : 4,len,.035);
       if (p.kind==='house') {
         const side = garage ? dir : random() > .5 ? -1 : 1;
         const drive=garage ? len : 18;
         const driveX=p.x+side*(garage?p.w*.31:8.8), driveZ=curb-dir*drive/2;
         paths.add(driveX,driveZ,3.7,drive,.033,0xe3e2da);
-        if (drive>5) driveways.set(p.id,[driveX,driveZ,facing(p)]);
+        if (drive>5) driveways.set(p.id,[driveX,driveZ,buildingFacing(p)]);
         prop('mailbox',p.x-side*3,p.door.z-dir*1.7,1,p.rot);
         tree(p.x-side*9,p.z+dir*4,1.03,.42);
         tree(p.x+random()*14-7,p.z-dir*15,1.14);
@@ -316,6 +310,7 @@ export function town(scene:T.Scene, w: WorldState) {
   const structureState={value:new T.DataTexture(new Uint8Array(mapWidth*4),mapWidth,1)};
   const low={value:moodColor(new T.Color(),-1)}, middle={value:moodColor(new T.Color(),0)}, high={value:moodColor(new T.Color(),1)};
   let awake=new Uint16Array(mapWidth), indoors=new Uint16Array(mapWidth), mood=new Float32Array(mapWidth);
+  let drivewayOwners=new Int32Array(mapWidth);
   const placeGLSL=`
     attribute vec2 placePane;
     uniform sampler2D structureState;
@@ -381,7 +376,7 @@ export function town(scene:T.Scene, w: WorldState) {
   const parkedContact=contactShadows(scene,parkingCap);
   parkedContact.mesh.renderOrder=-1;
   let parking:Place[]=[];
-  const parkingCounts=new Map<number,number>();
+  const parkedOwners=new Map<number,number>();
   const built = new Set<number>();
   // Share templates for recurring residential styles. Bake static geometry by district
   // so zoomed-in views can cull most of the city without one draw call per house.
@@ -396,10 +391,11 @@ export function town(scene:T.Scene, w: WorldState) {
       awake=new Uint16Array(mapWidth*height);
       indoors=new Uint16Array(mapWidth*height);
       mood=new Float32Array(mapWidth*height);
+      drivewayOwners=new Int32Array(mapWidth*height);
     }
-    parking=w.places.filter(p=>!p.vacantLot && !p.outdoor && (p.kind!=='house' || driveways.has(p.id)))
+    parking=w.places.filter(p=>driveways.has(p.id))
       .sort((a,b)=>a.seed-b.seed);
-    parkingCounts.clear();
+    parkedOwners.clear();
     const cells=new Map<string,T.BufferGeometry[][]>();
     for (const p of w.places) {
       if (p.vacantLot || built.has(p.id)) continue;
@@ -429,7 +425,7 @@ export function town(scene:T.Scene, w: WorldState) {
         kit.set(key,group);
       }
       for (const part of group.children as T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>[]) {
-        const g=part.geometry.clone().scale(p.w/width,1,p.d/depth).rotateY(facing(p)).translate(p.x,0,p.z);
+        const g=part.geometry.clone().scale(p.w/width,1,p.d/depth).rotateY(buildingFacing(p)).translate(p.x,0,p.z);
         const panes=new Float32Array(g.attributes.position.count*2);
         for (let j=0;j<panes.length;j+=2) panes[j]=p.id;
         g.setAttribute('placePane',new T.BufferAttribute(panes,2));
@@ -460,9 +456,13 @@ export function town(scene:T.Scene, w: WorldState) {
   }
   sync();
   function residents() {
-    awake.fill(0); indoors.fill(0); mood.fill(0);
+    awake.fill(0); indoors.fill(0); mood.fill(0); drivewayOwners.fill(-1);
     for (const p of w.people) {
-      if (!p.alive || p.mode!=='at' || p.activity==='shovel') continue;
+      if (!p.alive || p.mode!=='at') continue;
+      if (p.hasCar && p.placeId===p.home && p.age>=17 && drivewayOwners[p.home]===-1) {
+        drivewayOwners[p.home]=p.id;
+      }
+      if (p.activity==='shovel') continue;
       if (p.activity!=='sleep') awake[p.placeId]++;
       indoors[p.placeId]++;
       mood[p.placeId]+=p.mood;
@@ -471,34 +471,24 @@ export function town(scene:T.Scene, w: WorldState) {
     for (const p of w.places) {
       const index=p.id*4, home=p.kind==='house' || p.kind==='apartment';
       const target=home ? Math.max(3,p.units*1.55) : Math.max(5,p.capacity*.45);
-      const activity=home ? .035+awake[p.id]/target*.82 :
-        isOpen(w,p,w.t) ? Math.sqrt(p.occ/target)*.84 : Math.min(.19,p.occ/target*.55);
-      data[index]=p.occ>0 ? Math.min(1,activity)*255 : 0;
+      const activity=home ? awake[p.id]/target*.86 : Math.sqrt(awake[p.id]/target)*.84;
+      data[index]=Math.min(1,activity)*255;
       data[index+1]=(1+T.MathUtils.clamp(mood[p.id]/Math.max(1,indoors[p.id]),-1,1))*127.5;
       data[index+2]=indoors[p.id]>0 ? 255 : 0;
     }
     structureState.value.needsUpdate=true;
-    const changed=parking.some(p=>parkingCounts.get(p.id)!==parkingCount(p));
+    const changed=parking.some(p=>parkedOwners.get(p.id)!==drivewayOwners[p.id]);
     if (changed) parkCars();
-  }
-  function parkingCount(p:Place) {
-    if (p.kind==='house') return p.occ>=2 ? 1 : 0;
-    return Math.min(3,Math.floor((p.occ+1)/4));
   }
   function parkCars() {
     parked.mesh.count=parkedContact.mesh.count=0;
     for (const p of parking) {
-      const count=parkingCount(p);
-      parkingCounts.set(p.id,count);
-      if (!count || parked.mesh.count>=parkingCap) continue;
-      const driveway=driveways.get(p.id);
-      const rot=facing(p), forward=Math.cos(rot), curb=(p.roadPt.z-p.z)*forward-ROAD_HALF;
-      for (let i=0;i<count && parked.mesh.count<parkingCap;i++) {
-        const x=driveway?.[0] ?? p.x+(p.seed&1 ? 1 : -1)*(p.w*.5+2.4);
-        const z=driveway?.[1] ?? p.z+forward*(Math.min(p.d*.39,curb-4)-i*5.1);
-        parked.put(x,.12,z,rot,1,carColor(p.seed+i));
-        parkedContact.put(x,.15,z,rot,2.65,undefined,5.25);
-      }
+      const owner=drivewayOwners[p.id];
+      parkedOwners.set(p.id,owner);
+      if (owner===-1 || parked.mesh.count>=parkingCap) continue;
+      const [x,z,rot]=driveways.get(p.id)!;
+      parked.put(x,.037,z,rot,1,carColor(owner));
+      parkedContact.put(x,.046,z,rot,2.65,undefined,5.25);
     }
     parked.flush();
     parkedContact.flush();
@@ -513,6 +503,7 @@ export function town(scene:T.Scene, w: WorldState) {
       amount.value = cover * .8;
       powerUniform.value=power;
       windows.emissiveIntensity=2.15;
+      parked.mesh.visible=near;
       parkedContact.mesh.visible=near;
     },
     pick(ray:T.Ray) {
@@ -523,11 +514,12 @@ export function town(scene:T.Scene, w: WorldState) {
         const h = p.outdoor || p.vacantLot ? .2 : p.floors*3.2 + 1.8;
         const x=p.w/2,z=p.d/2;
         box.min.set(p.x-x,0,p.z-z); box.max.set(p.x+x,h,p.z+z);
-        if (ray.intersectBox(box,hit) && ray.origin.distanceTo(hit)<distance) {
-          best=p; distance=ray.origin.distanceTo(hit);
+        if (ray.intersectBox(box,hit)) {
+          const depth=ray.origin.distanceTo(hit);
+          if (depth<distance) { best=p; distance=depth; }
         }
       }
-      return best;
+      return best && {place:best,distance};
     },
   };
 }

@@ -76,6 +76,7 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     play.speed=speed; play.rate=speed; rate.hidden=true;
     if (speed) play.last=speed;
     pause.title=(speed?'Pause':'Resume')+' · Space';
+    pause.innerHTML=svg(speed ? 'pause' : 'play');
     pause.setAttribute('aria-label',pause.title);
     pause.setAttribute('aria-pressed',String(!speed));
     for (const b of root.querySelectorAll<HTMLElement>('[data-speed]')) b.setAttribute('aria-pressed',String(Number(b.dataset.speed)===speed));
@@ -121,8 +122,11 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     }
   });
   window.addEventListener('keydown',e=>{
-    if (e.target instanceof HTMLSelectElement || e.repeat) return;
-    if (e.code==='Space') { e.preventDefault(); setSpeed(play.speed ? 0 : play.last); }
+    if (e.repeat) return;
+    if (e.code==='Space' && !(e.target instanceof HTMLElement &&
+      e.target.closest('button, select, summary, input, textarea, [contenteditable]'))) {
+      e.preventDefault(); setSpeed(play.speed ? 0 : play.last);
+    }
     if (e.key==='Escape') select(null);
   });
   let lastFeed:unknown, lastSample:unknown, lastRuns=-1, lastTopic=-1, lastCount=-1, lastTime=-1, next=0;

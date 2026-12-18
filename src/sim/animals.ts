@@ -33,6 +33,9 @@ const visibleOutside = (p: Person) => p.mode === 'travel' && !p.driving;
 function wander(w: WorldState, a: Animal, radius: number) {
   const ang = range(w.ambientRng, 0, Math.PI * 2), r = Math.sqrt(range(w.ambientRng, 0, 1)) * radius;
   a.tx = a.home.x + Math.cos(ang) * r; a.tz = a.home.z + Math.sin(ang) * r;
+  // land animals stay out of the river: keep the target on the animal's own bank
+  const rv = w.river, half = rv.w / 2 + 4;
+  if (a.kind !== 'bird' && Math.abs(a.tx - rv.x) < half && a.tz > rv.z0 && a.tz < rv.z1) a.tx = rv.x + (a.x < rv.x ? -half : half);
   a.state = 'move';
 }
 
@@ -50,6 +53,7 @@ export function animalsTick(w: WorldState) {
   buildGrid(w);
   for (const a of w.animals) {
     if (a.state === 'gone') continue;
+    if (a.owner >= 0 && a.kind !== 'dog' && a.indoor) { a.state = 'inside'; continue; }
     const base = SPEED[a.kind] ?? 30;
     // flee from nearby walkers
     const fr = FLEE[a.kind];
@@ -58,6 +62,8 @@ export function animalsTick(w: WorldState) {
       if (p) {
         const dx = a.x - p.x, dz = a.z - p.z, d = Math.hypot(dx, dz) || 1;
         a.tx = a.x + (dx / d) * fr * 1.8; a.tz = a.z + (dz / d) * fr * 1.8; a.state = 'flee';
+        const rv = w.river, half = rv.w / 2 + 4;
+        if (a.kind !== 'bird' && Math.abs(a.tx - rv.x) < half && a.tz > rv.z0 && a.tz < rv.z1) a.tx = rv.x + (a.x < rv.x ? -half : half);
       }
     }
     if (a.state === 'flee') { moveTo(a, base * 1.8); continue; }
@@ -69,14 +75,18 @@ export function animalsTick(w: WorldState) {
           a.tx = o.x + Math.sin(o.heading + 1.2) * 1.4; a.tz = o.z + Math.cos(o.heading + 1.2) * 1.4;
           moveTo(a, base * 1.5);
         } else {
+          // between walks a dog is indoors; a house dog is let into the yard by day while someone is home
+          const out = !a.indoor && el > 0 && !!o && o.alive && o.mode === 'at' && o.placeId === o.home;
           if (a.state === 'follow') { a.state = 'move'; a.tx = a.home.x; a.tz = a.home.z; }
+          if (a.state === 'inside') { if (!out) break; a.state = 'idle'; a.x = a.home.x; a.z = a.home.z; }
+          if (a.state === 'idle' && !out) { a.state = 'inside'; a.x = a.home.x; a.z = a.home.z; break; }
           if (a.state === 'idle' && chance(w.ambientRng, 0.03)) wander(w, a, 5);
-          moveTo(a, base * 0.3);
+          moveTo(a, a.state === 'move' && !out ? base : base * 0.3);
         }
         break;
       }
       case 'cat':
-        if (a.state === 'idle' && chance(w.ambientRng, m > 1200 || m < 360 ? 0.05 : 0.015)) wander(w, a, 22);
+        if (a.state === 'idle' && chance(w.ambientRng, m > 1200 || m < 360 ? 0.05 : 0.015)) wander(w, a, 5); // around its own yard, not out in the road
         moveTo(a, base * 0.4);
         break;
       case 'deer': {
@@ -84,6 +94,10 @@ export function animalsTick(w: WorldState) {
         if (a.state === 'idle' && chance(w.ambientRng, 0.02)) {
           wander(w, a, 45);
           if (twilight) { const f = w.fields; a.tx = (a.tx + f.x) / 2; a.tz = (a.tz + f.z + f.d / 2) / 2; }
+          const wd = w.woods; // stay in the woods (its town-side edge at dusk)
+          a.tx = Math.max(wd.x - wd.w / 2, Math.min(wd.x + wd.w / 2, a.tx)); a.tz = Math.max(wd.z - wd.d / 2, Math.min(wd.z + wd.d / 2, a.tz));
+          const rv = w.river, half = rv.w / 2 + 4;
+          if (Math.abs(a.tx - rv.x) < half && a.tz > rv.z0 && a.tz < rv.z1) a.tx = rv.x + (a.x < rv.x ? -half : half);
         }
         moveTo(a, base * 0.2);
         break;

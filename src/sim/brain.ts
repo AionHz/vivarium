@@ -121,6 +121,7 @@ export function go(w: WorldState, p: Person, dest: Place, act: Activity, until: 
   const from = p.mode === 'travel' ? { x: p.x, z: p.z } : undefined;
   const r = route(w, fromPlace, dest, plan.drive ? LANE : SIDEWALK, from);
   p.path = r.pts; p.pathLen = r.len; p.pathPos = 0; p.speed = plan.speed; p.driving = plan.drive;
+  w.places[p.placeId].load--; dest.load++;
   p.mode = 'travel'; p.placeId = dest.id;
   p.until = Math.max(until, w.t + Math.ceil(r.len / plan.speed) + 1);
 }
@@ -144,8 +145,10 @@ export function shiftOn(w: WorldState, p: Person, day: number): Shift | null {
   const j = p.job;
   const t0 = day * DAY;
   if (j) {
-    if (((j.days >> dow(t0)) & 1) === 0) return null;
     const pl = w.places[j.placeId];
+    // the pastor leads the Christmas Eve evening service whatever their usual days
+    if (pl.kind === 'church' && j.role === 'Pastor' && holiday(t0) === 'Christmas Eve') return { t0: t0 + 15 * 60, t1: t0 + 21 * 60, place: pl, act: 'work' };
+    if (((j.days >> dow(t0)) & 1) === 0) return null;
     if (pl.closedUntil > t0 + j.start) return null;
     if (pl.kind === 'school' && !schoolDay(t0)) return null; // teachers are off during school breaks too
     const close = holidayClose(j.remote ? 'office' : pl.kind, t0);
@@ -172,7 +175,7 @@ export function shiftOn(w: WorldState, p: Person, day: number): Shift | null {
     const wd = dow(t0);
     if (p.age < 12 && wd > 0 && wd < 6 && holidayClose('daycare', t0) === null) {
       const adults = householdOf(w, p.household).filter((q) => q.age >= 18 && q.alive);
-      const free = adults.some((q) => !q.job || q.job.remote || !(((q.job.days >> wd) & 1) === 1));
+      const free = adults.some((q) => !q.job || q.job.remote || !shiftOn(w, q, Math.floor(t0 / DAY))); // e.g. a teacher off for the break
       if (adults.length && !free) {
         const dc = nearestOf(w, 'daycare', w.places[p.home].x, w.places[p.home].z);
         if (dc && !stormClosed(w, dc, t0 + 480)) return { t0: t0 + 8 * 60, t1: t0 + 17 * 60, place: dc, act: 'school' };
@@ -251,7 +254,8 @@ export function sleepWindow(w: WorldState, p: Person): number {
   const night = (d: number) => {
     const wd = dow(d * DAY);
     let bed = p.chronotype + (wd === 5 || wd === 6 ? 50 : 0);
-    if (holiday(d * DAY) === "New Year's Eve") bed = Math.max(bed, DAY + 20);
+    // New Year's Eve: teens and adults see midnight in; younger children get an extra hour, toddlers none
+    if (holiday(d * DAY) === "New Year's Eve") bed = p.age >= 13 ? Math.max(bed, DAY + 20) : p.age >= 5 ? bed + 60 : bed;
     const bedT = d * DAY + bed;
     let wake = bedT + need + (wd === 5 || wd === 6 ? 75 : 0); // weekend lie-in (ATUS: +0.8 h)
     const s = shiftOn(w, p, Math.floor(wake / DAY));
@@ -262,13 +266,19 @@ export function sleepWindow(w: WorldState, p: Person): number {
     const n = night(d);
     if (t >= n.bedT && t < n.wake) return n.wake;
   }
-  if (p.needs.energy < 0.08) return t + 120; // exhausted: nap
+  if (p.needs.energy < 0.08) { // exhausted: a nap by day, an early night in the evening
+    const m = minuteOfDay(t);
+    return m >= 20 * 60 ? Math.max(t + 120, night(day).wake) : m < 5 * 60 ? Math.max(t + 120, night(day - 1).wake) : t + 120;
+  }
   return -1;
 }
 
 // ---------- the decision ----------
 interface Opt { s: number; place: Place; act: Activity; dur: number; loop?: number; host?: number }
 
+/** Places a parent takes young children along to; anywhere else a child stays home with someone. */
+const KID_OK = new Set<Activity>(['shop', 'eat', 'eatout', 'visit', 'worship', 'event', 'leisure', 'stroll', 'play', 'clinic', 'home']);
+const NO_KIDS = new Set<PlaceKind>(['gym', 'salon', 'townhall', 'bar']);
 export function decide(w: WorldState, p: Person) {
   const t = w.t;
   const home = w.places[p.home];
@@ -292,6 +302,14 @@ export function decide(w: WorldState, p: Person) {
     if (p.activity !== sh.act && w.t > sh.t0 + 3 && p.mode === 'at') { p.lateCount++; }
     bookSitter(w, p, sh.t1 + travelPlan(w, p, sh.place, home).min);
     return go(w, p, sh.place, sh.act, sh.t1);
+  }
+  // 3b. a child out with a parent sticks with them instead of walking home alone
+  if (p.escort !== undefined) {
+    const e = w.people[p.escort];
+    if (p.placeId === p.home || !e?.alive) p.escort = undefined;
+    else if (e.mode === 'at' && e.placeId === p.placeId) { p.until = Math.max(e.until, t + 1); return; }
+    else if (e.placeId === e.home || !KID_OK.has(e.activity)) { p.escort = undefined; return go(w, p, home, 'home', t + 30); }
+    else return go(w, p, w.places[e.placeId], e.activity, e.until);
   }
   // 4. appointments (dates, hangouts)
   for (const a of w.appts) {
@@ -345,11 +363,17 @@ export function decide(w: WorldState, p: Person) {
   recordChoice(w, p, groups.map((l) => l.reduce((m, o) => (o.s > m.s ? o : m))), gw);
   const g = gi >= 0 ? groups[gi] : null;
   let o = g ? g[Math.max(0, weighted(w.rng, g.map((x) => Math.pow(x.s, 3))))] : { s: 1, place: home, act: 'home' as Activity, dur: 60 };
+  // under-8s don't head out on their own (a parent's outing takes them along instead)
+  if (p.age < 8 && (o.place !== home || o.loop)) o = { s: 1, place: home, act: 'home', dur: 45 };
   // the last adult at home doesn't leave young children behind: they come along, or (asleep) everyone stays in
-  const minded = o.place !== home && p.mode === 'at' && p.placeId === p.home && mindingKids(w, p)
+  const minded = (o.place !== home || o.loop) && p.mode === 'at' && p.placeId === p.home && mindingKids(w, p)
     ? householdOf(w, p.household).filter((k) => k.alive && k.age < 12 && k.caregiver < 0 && k.mode === 'at' && k.placeId === k.home) : [];
+  // children already out with this parent come along to the next stop too (or everyone heads home)
+  if (p.mode === 'at' && p.placeId !== p.home) for (const k of householdOf(w, p.household)) if (k.escort === p.id && k.alive && k.mode === 'at' && k.placeId === p.placeId) minded.push(k);
   if (minded.some((k) => k.activity === 'sleep')) o = { s: 1, place: home, act: 'home', dur: 45 };
   if (o.loop && o.act !== 'walkdog' && minded.length) o = { s: 1, place: home, act: 'home', dur: 45 }; // a quick dog walk is fine, a long stroll isn't
+  // children come along to errands and meals, not to the gym, the salon or anywhere late at night
+  if (minded.length && o.place !== home && (NO_KIDS.has(o.place.kind) || !KID_OK.has(o.act) || minuteOfDay(t) >= 20 * 60)) o = { s: 1, place: home, act: 'home', dur: 45 };
   if (p.why) { // the record shows what was picked even when it was a long shot
     p.why.act = o.act;
     if (p.why.kind === 'choice' && !p.why.options.some((x) => x.act === o.act)) {
@@ -368,7 +392,7 @@ export function decide(w: WorldState, p: Person) {
   if (o.place !== home) for (const k of minded) end = Math.min(end, nextCommitment(w, k, o.place));
   if (minded.length && o.place !== home && end < t + travel + 10) { if (p.why) p.why.act = 'home'; return go(w, p, home, 'home', t + 30); }
   go(w, p, o.place, o.act, Math.max(end, t + travel + 10));
-  if (o.place !== home) for (const k of minded) { go(w, k, o.place, o.act === 'work' ? 'home' : o.act, p.until); if (o.act === 'visit') k.hostHh = o.host ?? -1; }
+  for (const k of minded) if (o.place !== home || k.placeId !== k.home) { go(w, k, o.place, o.act === 'work' ? 'home' : o.act, p.until); k.escort = p.id; if (o.act === 'visit') k.hostHh = o.host ?? -1; }
   if (o.act === 'visit' && o.host !== undefined) p.hostHh = o.host;
   if ((o.act === 'socialize' || o.act === 'eatout') && isAdult(p)) invite(w, p, o.place, o.act, end);
 }
@@ -393,7 +417,7 @@ function options(w: WorldState, p: Person, avail: number): Opt[] {
   const afford = (c: number) => (p.money > c * 4 ? 1 : p.money > c ? 0.4 : 0);
   const near = (pl: Place) => Math.exp(-travelPlan(w, p, here, pl).min / 22);
   const out: Opt[] = [];
-  const full = (pl: Place) => (pl.id !== p.home && pl.capacity > 0 && pl.occ >= pl.capacity ? 0.08 : 1); // packed venues turn people away
+  const full = (pl: Place) => (pl.id !== p.home && pl.capacity > 0 && pl.load >= pl.capacity ? 0 : 1); // a full venue (counting those on the way) takes no one else
   const add = (s: number, place: Place, act: Activity, dur: number, loopN?: number, host?: number) => {
     // ATUS calibration estimates for discretionary visits, with longer weekend availability.
     if (act === 'visit' || act === 'socialize') s *= wdN === 0 || wdN === 6 ? 0.64 : 0.50;
@@ -568,6 +592,8 @@ function invite(w: WorldState, p: Person, pl: Place, act: Activity, end: number)
     const f = w.people[id];
     if (!f.alive || f.age < 16 || f.caregiver >= 0 || f.mode !== 'at' || f.activity !== 'home' || symptomatic(f, w.t)) continue;
     if (sleepWindow(w, f) > 0 || currentShift(w, f) || mindingKids(w, f)) continue;
+    // bars: 21+, and nobody brings a toddler along
+    if (pl.kind === 'bar' && (f.age < 21 || householdOf(w, f.household).some((k) => k.caregiver === f.id))) continue;
     // the last other adult at home stays with the young children
     if (f.household === p.household && householdOf(w, f.household).some((k) => k.alive && k.age < 12 && (k.caregiver === p.id || (k.mode === 'at' && k.placeId === k.home)))) continue;
     if (travelPlan(w, f, w.places[f.placeId], pl).min + 10 > end - w.t) continue;

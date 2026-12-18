@@ -3,7 +3,7 @@ import { COHORTS, cohortSeries } from '../sim/insight.ts';
 import { VENUES } from '../sim/data.ts';
 import { fmtTime, fmtDate } from '../sim/calendar.ts';
 import { isOpen } from '../sim/brain.ts';
-import { button, escape, svg, moodIcon, activityIcon, venueIcon } from './icons.ts';
+import { button, escape, svg, moodIcon, activityIcon, venueIcon, feedIcon } from './icons.ts';
 import type { Run } from './timeline.ts';
 
 const bar=(name:string,value:number,title:string)=>`<span class="gauge" title="${title} · ${Math.round(value*100)}%"><b>${name}</b><i><em style="width:${Math.max(0,Math.min(100,value*100))}%"></em></i></span>`;
@@ -22,7 +22,7 @@ export function inspectPlace(w:WorldState,id:number) {
 export function feed(items:FeedItem[]) {
   return items.slice(-40).reverse().map(item=>{
     const attr=item.who!==undefined && item.who>=0 ? 'data-person="'+item.who+'"' : item.place!==undefined && item.place>=0 ? 'data-place="'+item.place+'"' : 'disabled';
-    return `<button ${attr} class="row" title="${fmtDate(item.t)} · ${escape(item.text)}"><span>${escape(item.icon)}</span><span class="${item.tone>0?'up':item.tone<0?'down':''}">${escape(item.text)}</span><small>${fmtTime(item.t)}</small></button>`;
+    return `<button ${attr} class="row" title="${fmtDate(item.t)} · ${escape(item.text)}"><span>${feedIcon(item.icon)}</span><span class="${item.tone>0?'up':item.tone<0?'down':''}">${escape(item.text)}</span><small>${fmtTime(item.t)}</small></button>`;
   }).join('') || '<div class="empty">—</div>';
 }
 

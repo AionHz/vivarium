@@ -27,7 +27,7 @@ function frame(now:number) {
   const realSeconds=Math.max(0,(now-last)/1000);
   const dt=Math.min(.25,realSeconds);
   last=now;
-  if (speed!==play.speed) { speed=play.speed; elapsed=advanced=pending=0; }
+  if (speed!==play.speed) { speed=play.speed; elapsed=advanced=0; }
   elapsed+=realSeconds;
   pending+=dt*speed;
   const deadline=performance.now()+10;
@@ -43,7 +43,7 @@ function frame(now:number) {
     play.rate=advanced/elapsed;
     elapsed=advanced=0;
   }
-  view.draw(speed ? pending : 1,speed ? dt : 0);
+  view.draw(pending,speed ? dt : 0);
   ui.refresh(now);
   requestAnimationFrame(frame);
 }

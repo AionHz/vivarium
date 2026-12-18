@@ -4,6 +4,8 @@ const face='M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M8.5 9h.2 M15.3 9h.2 ';
 const paths = {
   energy:'M14 2 4 14h7l-1 8 10-12h-7z',
   hunger:'M4 3v6a3 3 0 0 0 6 0V3 M7 3v18 M19 21V3q-5 3-5 11h5',
+  dining:'M17.5 12a5.5 5.5 0 1 1-11 0 5.5 5.5 0 1 1 11 0 M2 3v5a1.5 1.5 0 0 0 3 0V3 M3.5 9.5V21 M21.5 21V3q-2.5 2-2.5 8h2.5',
+  fuel:'M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16 M2 21h14 M4 10h10 M14 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V8l-3-3',
   social:'M4 17a9 8 0 1 1 5 3l-6 2z M8 11h.1 M12 11h.1 M16 11h.1',
   fun:'M18 9a6 7 0 1 1-12 0 6 7 0 1 1 12 0 M12 16q-3 2 0 3t0 3 M9 9q0-2 2-3',
   hygiene:'M12 2C10 6 5 11 5 15a7 7 0 0 0 14 0c0-4-5-9-7-13Z M9 15q0 2 2 3',
@@ -58,14 +60,20 @@ export const button=(action:string,key:Icon,title:string)=>`<button type="button
 
 const venues:Record<PlaceKind,Icon>={
   house:'home',apartment:'building',school:'school',church:'church',clinic:'health',townhall:'civic',police:'star',
-  grocery:'shop',cafe:'cafe',diner:'hunger',restaurant:'hunger',bar:'cafe',shop:'shop',salon:'shop',hardware:'shop',
-  office:'work',factory:'factory',gym:'activity',library:'book',gas:'hygiene',farm:'farm',daycare:'group',cinema:'star',park:'tree',
+  grocery:'shop',cafe:'cafe',diner:'dining',restaurant:'dining',bar:'cafe',shop:'shop',salon:'shop',hardware:'shop',
+  office:'work',factory:'factory',gym:'activity',library:'book',gas:'fuel',farm:'farm',daycare:'group',cinema:'star',park:'tree',
 };
 const activities:Record<Activity,Icon>={
-  sleep:'moon',home:'home',work:'work',school:'school',eat:'hunger',eatout:'hunger',socialize:'group',visit:'group',
+  sleep:'moon',home:'home',work:'work',school:'school',eat:'hunger',eatout:'dining',socialize:'group',visit:'group',
   date:'heart',leisure:'fun',exercise:'activity',shop:'shop',worship:'church',walkdog:'walk',stroll:'walk',sick:'health',
   event:'flag',flee:'energy',shovel:'snow',play:'fun',clinic:'health',chat:'social',
 };
 export const venueIcon=(kind:PlaceKind)=>svg(venues[kind]);
 export const activityIcon=(activity:Activity)=>svg(activities[activity]);
 export const moodIcon=(m:number)=>svg(m>.55?'happy':m>.25?'mood':m>-.05?'neutral':m>-.35?'sad':'upset');
+const feedIcons:Partial<Record<string,Icon>>={
+  '😠':'upset','💔':'heart','💕':'heart','🌹':'heart','🎪':'flag','⭐':'star','🗳':'civic',
+  '🌨':'snow','🌤':'sun','💡':'energy','🔌':'energy','🦠':'health','🗣':'social','🚨':'alert',
+  '📉':'work','💸':'money','🤝':'work','🏗':'building','📦':'shop',
+};
+export const feedIcon=(key:string)=>svg(feedIcons[key.replaceAll('\uFE0F','')] ?? 'feed');

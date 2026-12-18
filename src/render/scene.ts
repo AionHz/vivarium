@@ -146,11 +146,12 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   tip.className='glass tooltip'; tip.hidden=true; root.append(tip);
   function hit(x:number,y:number):Selection {
     pointer.set(x/width*2-1,1-y/height*2);
-    const id=crowd.pick(camera,pointer.x,pointer.y,1/camera.zoom);
-    if (id!==-1) return {kind:'person',id};
     ray.setFromCamera(pointer,camera);
-    const place=landscape.pick(ray.ray);
-    return place ? {kind:'place',id:place.id} : null;
+    const hit=landscape.pick(ray.ray);
+    const id=crowd.pick(camera,pointer.x,pointer.y,1/camera.zoom,ray.ray,
+      hit && !hit.place.outdoor ? hit.distance : Infinity);
+    if (id!==-1) return {kind:'person',id};
+    return hit ? {kind:'place',id:hit.place.id} : null;
   }
   let startX=0,startY=0, multi=false, hoverTimer=0;
   function hideTip() { clearTimeout(hoverTimer); tip.hidden=true; }
@@ -208,8 +209,9 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       const now=performance.now();
       updateCamera(Math.min(.075,(now-lastFrame)/1000));
       lastFrame=now;
-      const stepped=lastTime!==w.t, lodChanged=near!==(camera.zoom>.96);
-      near=camera.zoom>.96;
+      const detailed=camera.zoom>(near ? .90 : 1.02);
+      const stepped=lastTime!==w.t, lodChanged=near!==detailed;
+      near=detailed;
       if (stepped) {
         illuminate();
         landscape.residents();

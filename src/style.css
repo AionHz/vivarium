@@ -177,35 +177,36 @@ header button:first-of-type{margin-left:auto}
 @media(max-width:760px){
   :root{--edge:10px}
   .glass{border-radius:13px}
-  .top{grid-template-columns:1fr 1fr;gap:8px}
+  .top{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   #brand{grid-area:2/1}
   #modes{grid-area:2/2}
   #clock{grid-area:1/1/2/-1}
   .readouts{grid-area:3/1/4/-1}
   .top:has(select:not([hidden])) .readouts{margin-top:41px}
-  #clock{width:100%;height:48px;justify-content:space-between}
+  #clock{width:100%;height:54px;justify-content:space-between}
   .date{min-width:61px}
   .date strong{font-size:13px}
   small{font-size:10px}
   #weather{font-size:11px;gap:4px;padding:0 6px}
   #weather svg{width:16px}
   .pace{gap:0}
-  .pace button{font-size:11px;min-width:31px}
-  #brand,#modes{height:43px}
+  .pace button{font-size:11px;min-width:38px;min-height:40px}
+  #brand,#modes{height:48px}
   #brand{padding:3px 6px 3px 10px}
   #brand strong{font-size:12px}
-  #brand button{font-size:11px}
-  #modes button{height:32px;min-height:32px}
+  #brand button{font-size:11px;min-height:40px}
+  #modes button{height:38px;min-height:38px;width:38px}
   #timeline{min-width:0;overflow-x:auto;gap:8px}
   .dock.collapsed .panel-title :not(:first-child){display:none}
   .dock.collapsed .panel-title{width:44px;height:44px;padding:0;justify-content:center}
   #feed:not(.collapsed),#pulse:not(.collapsed){width:min(380px,calc(100% - 76px))}
   #inspector{bottom:68px;top:auto;left:var(--edge);right:var(--edge);width:auto;max-height:52dvh}
+  #inspector header button{width:40px;min-height:40px}
   #navigation{top:auto;bottom:var(--edge);left:50%;transform:translateX(-50%);display:flex}
   #navigation button:last-child{border:0;border-left:var(--divider);border-radius:0 9px 9px 0}
   #app:has(.dock:not(.collapsed)) #navigation{left:var(--edge);bottom:68px;display:grid;transform:none}
   #app:has(#feed:not(.collapsed)) #navigation{right:var(--edge);left:auto}
-  #navigation button{height:32px;width:32px}
+  #navigation button{height:42px;width:42px}
 }
 @media(max-width:375px){#weather svg{display:none}.pace button{padding:0 3px}}
 .tooltip{display:flex;align-items:center;gap:6px;pointer-events:none;padding:6px 10px;border-radius:8px;font-size:12px;max-width:240px;overflow-wrap:anywhere}

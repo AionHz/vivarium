@@ -219,7 +219,7 @@ function addPlace(w: WorldState, rng: Rng, used: Map<PlaceKind, number>, sp: Spe
   const p: Place = {
     id: w.places.length, kind, name, x, z, w: wd, d: dp, rot, floors,
     color, roofColor: col ? col[1] : pick(rng, ROOF_COLORS),
-    seed: Math.floor(range(rng, 0, 1e6)), door, seg, roadPt: projectOnRoad(w, seg, door), capacity: Math.round(spec.cap * Math.max(1, staff)), occ: 0, rep: 0.6,
+    seed: Math.floor(range(rng, 0, 1e6)), door, seg, roadPt: projectOnRoad(w, seg, door), capacity: Math.round(spec.cap * Math.max(1, staff)), occ: 0, load: 0, rep: 0.6,
     closedUntil: -1, units: unitsFor(kind, floors, sp.span, zone), builtT: -1e9, outdoor: kind === 'park', staff, zone,
     shoveledDay: -1,
   };

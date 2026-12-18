@@ -1,6 +1,6 @@
 // The clock. One step = one simulated minute. Everything here is deterministic given the seed:
 // all randomness comes from world-owned streams, so a forked copy (structuredClone) replays identically until a scenario diverges it.
-import { DAY, dow, minuteOfDay, updateWeather } from './calendar.ts';
+import { DAY, dow, holiday, minuteOfDay, updateWeather } from './calendar.ts';
 import { finishExperience } from './experience.ts';
 import { VENUES } from './data.ts';
 import { decide, householdExpense, householdOf, symptomatic } from './brain.ts';
@@ -10,15 +10,18 @@ import { growTopics, makeAware, post, remember, updateMood } from './mind.ts';
 import { fadeTies, finishAppt, friendShare, socialTick, streetTick } from './social.ts';
 import { labourMarket, tryHire } from './interventions.ts';
 import { populate } from './population.ts';
-import { chance, clamp, makeRng, range } from './rng.ts';
+import { chance, clamp, makeRng, rand, range } from './rng.ts';
 import { buildTown, pointAt } from './town.ts';
-import type { Need, Person, Place, Sample, WorldState } from './types.ts';
+import type { Activity, Need, Person, Place, Sample, WorldState } from './types.ts';
 
 /** Need decay per hour while awake (sleep refills energy; food refills hunger). Tuned so a day has ~3 meals and ~8 h sleep. */
 const DECAY: Record<Need, number> = { energy: 0.062, hunger: 0.105, social: 0.035, fun: 0.05, hygiene: 0.03 };
 const SLEEP_GAIN = 0.135;  // energy/hour asleep → ~7.5 h from empty to full
 const DAILY_COST = 62;     // $/adult/day: rent share, utilities, transport, insurance (US median-ish household spend ÷ adults)
-const PENSION = 62, BENEFIT = 34; // $/day: Social Security (65+ without a job), unemployment insurance
+const PENSION = 68, BENEFIT = 34; // $/day: Social Security (avg retired-worker benefit ≈ $2,070/mo in 2026), unemployment insurance
+// $/day, rough: TANF + SNAP for a parent at home with toddlers and no earner in the house; SSDI-level income for
+// working-age adults who live alone and aren't in the labour force (disability is the commonest reason) (unverified)
+const CARER_AID = 33, DISABILITY = 45;
 const PAID = new Set(['eatout', 'socialize', 'leisure', 'shop', 'exercise', 'clinic', 'date']);
 
 export function createWorld(seed = 20261218, targetPeople = 4000): WorldState {
@@ -174,12 +177,14 @@ function adopt(w: WorldState, p: Person, id: number) {
   remember(w, p, tp.icon, `bought ${tp.name}`, 0.25, 2 * DAY);
 }
 
+/** What a toddler is doing while their carer does X: indoors while the carer shovels, in the stroller or gym crèche. */
+const TODDLER_ACT: Partial<Record<Activity, Activity>> = { work: 'home', school: 'home', shovel: 'home', exercise: 'play', walkdog: 'stroll' };
 /** Toddlers (under 5) go wherever their caregiver goes. */
 function toddler(w: WorldState, p: Person) {
   let c = w.people[p.caregiver];
   if (!c || !c.alive) { p.caregiver = -1; return; }
-  // a parent heading to work, a date or a bar hands the child to someone 13+ who is at home
-  const away = c.activity === 'work' || c.activity === 'date' || c.activity === 'socialize';
+  // a parent heading to work, a date or a bar (or a teen sitter heading to school) hands the child to someone 13+ at home
+  const away = c.activity === 'work' || c.activity === 'date' || c.activity === 'socialize' || c.activity === 'school';
   if (away) {
     const alt = householdOf(w, p.household).find((q) => q !== c && q.alive && q.age >= 13 && q.caregiver < 0 && q.mode === 'at' && q.placeId === q.home); // teens babysit too
     if (alt) { p.caregiver = alt.id; c = alt; }
@@ -192,7 +197,7 @@ function toddler(w: WorldState, p: Person) {
     }
   }
   p.mode = c.mode; p.placeId = c.placeId; p.driving = c.driving; p.pause = c.pause;
-  p.activity = c.activity === 'work' || c.activity === 'shop' || c.activity === 'clinic' ? c.activity === 'work' ? 'home' : c.activity : c.activity;
+  p.activity = TODDLER_ACT[c.activity] ?? c.activity;
   p.x = c.x + Math.sin(c.heading + 1.6) * 0.7; p.z = c.z + Math.cos(c.heading + 1.6) * 0.7; p.heading = c.heading;
   p.until = c.until;
   const N = p.needs; N.energy = c.activity === 'sleep' ? Math.min(1, N.energy + 0.003) : Math.max(0.3, N.energy - 0.001);
@@ -271,6 +276,11 @@ function daily(w: WorldState) {
     p.money -= DAILY_COST;
     if (!p.job && p.age >= 65) p.money += PENSION;
     else if (!p.job && p.unemployedSince >= 0 && p.quitAt !== p.unemployedSince) p.money += BENEFIT; // quitting voids UI in most states
+    else if (!p.job && p.unemployedSince < 0) {
+      const others = householdOf(w, p.household).filter((q) => q !== p && q.alive && q.age >= 18);
+      if (p.unemployedSince === -2 && !others.some((q) => q.job)) p.money += CARER_AID;
+      else if (p.unemployedSince === -1 && !others.length) p.money += DISABILITY;
+    }
   }
   // Settle bills after all pensions, wages and benefits, before applying debt distress.
   for (const p of w.people) {
@@ -280,6 +290,12 @@ function daily(w: WorldState) {
     if (!p.job && p.unemployedSince >= 0 && w.t - p.unemployedSince > 7 * DAY && wd === 1) remember(w, p, '😔', 'still no job', -0.35, 4 * DAY);
   }
   for (let h = 0; h < w.pantry.length; h++) if (w.pantry[h] !== undefined) w.pantry[h] = Math.max(0, w.pantry[h] - 0.01); // spoilage
+  if (holiday(w.t) === 'Christmas') for (const p of w.people) p.gifts = 0; // no gift shopping from Christmas Day on
+  // flu season: someone catches it out of town (travel, visitors) about once a day per 4,000; the town spreads it from there
+  if (chance(w.rng, Math.min(1, w.people.length / 4000))) {
+    const p = w.people[Math.floor(rand(w.rng) * w.people.length)];
+    if (p.alive && p.infected < 0 && p.immuneUntil <= w.t) { p.infected = w.t; p.sickUntil = w.t + DAY + range(w.rng, 3, 5) * DAY; }
+  }
 }
 
 function sample(w: WorldState) {
@@ -314,8 +330,8 @@ function sample(w: WorldState) {
 }
 
 function occupancy(w: WorldState) {
-  for (const pl of w.places) pl.occ = 0;
-  for (const p of w.people) if (p.alive && p.mode === 'at') w.places[p.placeId].occ++;
+  for (const pl of w.places) pl.occ = pl.load = 0;
+  for (const p of w.people) if (p.alive) { const pl = w.places[p.placeId]; if (p.mode === 'at') pl.occ++; pl.load++; }
 }
 
 /** Drawn on screen: anyone outdoors (walking, driving, in a park, shovelling). Indoors is hidden. */

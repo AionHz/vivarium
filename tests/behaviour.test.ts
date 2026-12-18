@@ -101,7 +101,7 @@ test('a failed date ends dating for both partners', () => {
   const w = createWorld(53, 50);
   const [a, b] = w.people.filter(p => p.age > 20);
   link(w, a.id, b.id, { dating: true, dates: 3, aff: -1, fam: 1, rom: 0.9 });
-  a.placeId = b.placeId = w.places.find(pl => pl.kind === 'restaurant')!.id;
+  a.placeId = b.placeId = w.places.find(pl => pl.kind === 'restaurant')!.id; a.mode = b.mode = 'at';
   w.appts.push({ id: 1, t: w.t - 60, dur: 60, done: false, people: [a.id, b.id], kind: 'date', placeId: a.placeId });
   finishAppt(w, 1);
   assert.equal(a.rels.get(b.id)!.dating, false);

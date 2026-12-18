@@ -139,7 +139,7 @@ export function personPanel(root: HTMLElement) {
     const job = p.job, work = job ? venueIcon(w.places[job.placeId].kind) : svg(p.school ? 'school' : 'home');
     set(els.id, `<header><strong>${escape(p.first + ' ' + p.last)}</strong><small>${p.age}</small>
       <button data-action="follow" aria-label="Follow" aria-pressed="${follow}" title="Follow">${svg('follow')}</button>${button('close', 'close', 'Close inspector')}</header>
-      <div class="thought"><span title="Mood">${moodIcon(p.mood)}</span><span title="${p.activity}">${activityIcon(p.activity)}</span>${escape(personThought(w, p))}</div>
+      <div class="thought"><span title="Mood">${moodIcon(p.mood)}</span><span title="${p.activity}">${activityIcon(p.activity)}</span>${escape(personThought(w,p).replace(/\s+(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u,''))}</div>
       <div class="stats"><span title="${escape(job?.role ?? (p.school ? 'Student' : 'No job'))}">${work} ${escape(job?.role ?? (p.school ? 'Student' : '—'))}</span><b>$${Math.round(p.money).toLocaleString('en-US')}</b></div>`);
     why(w, p);
     life(w, p);

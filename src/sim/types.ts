@@ -32,6 +32,8 @@ export interface Place {
   capacity: number;
   /** current occupant count (derived each tick) */
   occ: number;
+  /** present + on the way (kept current as people set off); what newcomers check against capacity */
+  load: number;
   customers?: number; // cumulative paid customer visits, excluding staff
   /** 0..1 public image; rumours move it */
   rep: number;
@@ -62,9 +64,10 @@ export interface Rel {
   fam: number;   // familiarity 0..1
   aff: number;   // affection -1..1
   rom: number;   // romantic interest 0..1
-  kin?: 'spouse' | 'partner' | 'parent' | 'child' | 'sibling';
+  kin?: 'spouse' | 'partner' | 'parent' | 'child' | 'sibling' | 'grandparent' | 'grandchild' | 'in-law';
   dating?: boolean;
   dates?: number;
+  ex?: boolean; // dated before and it ended: a second try is news of a different kind
   reward?: number; // expected valence of time together
   last: number;  // last interaction minute
 }
@@ -136,6 +139,7 @@ export interface Person {
   lastWalk: number;
   adopted: number[];        // topic ids of products owned
   outing?: number[]; // shared by people who agreed to go out together
+  escort?: number; // children under 12: the household adult they are out with, followed until home
   regulars?: number[]; // last small group to try inviting back
   why?: Why;
   hist?: Float32Array;      // history ring, see insight.ts
@@ -152,9 +156,10 @@ export interface Animal {
   home: Vec2;           // territory centre
   x: number; z: number; heading: number;
   tx: number; tz: number; speed: number;
-  state: 'idle' | 'move' | 'follow' | 'flee' | 'gone';
+  state: 'idle' | 'move' | 'follow' | 'flee' | 'gone' | 'inside'; // inside: a pet indoors, not drawn
   wild: boolean; danger: number; // 0 harmless .. 1 dangerous
   until: number;
+  indoor?: boolean;     // pets: lives indoors (apartment pets, most cats) and is only seen outside on walks
 }
 
 export type TopicKind = 'product' | 'rumor' | 'event' | 'alert' | 'group' | 'place';

@@ -28,6 +28,7 @@ Source: [BLS ATUS 2024 Table 2](https://www.bls.gov/news.release/pdf/atus.pdf#pa
 - Couples meeting online: about 39% of heterosexual couples in a nationally representative 2017 survey (historical, not 2026). Source: [Stanford report](https://news.stanford.edu/stories/2019/08/online-dating-popular-way-u-s-couples-meet), quote: “about 39 percent … reported meeting their partner online.”
 - Average first-date-to-relationship time: (unverified). Homophily by age/education: broad assortative mating is documented, but a single universally applicable numerical coefficient for a town sim is (unverified).
 - Loneliness: 2024 CDC Household Pulse analysis exists; prevalence depends on frequency threshold and subgroup. Simulator probability (unverified; do not conflate occasional loneliness with frequent loneliness). Source: [2024 HPS analysis](https://pmc.ncbi.nlm.nih.gov/articles/PMC13815036/), quote: “secondary analysis … Phase 4.2 of the CDC Household Pulse Survey.”
+- Neighbours: physical proximity predicts who becomes acquainted (Festinger, Schachter & Back 1950, Westgate housing study). The sim gives awake people at home a brief run-in with a building-mate (6% per 10 min) or street neighbour (3%), mostly people they already know; strangers only rarely trade names. Rates are programmed so seeded neighbour ties hold steady over 3 weeks (house streets ~46% acquainted, flats ~3% of the building) rather than taken from a survey (unverified).
 
 ## 5. Personality
 
@@ -59,6 +60,10 @@ Evidence guides the direction of each effect. Learning rates, thresholds, conver
 - [Lally et al. (2010)](https://doi.org/10.1002/ejsp.674) found that with repetition in a consistent context, “automaticity increases following an asymptotic curve.” Repeated workouts at a familiar time build a cue with diminishing returns. Routine errands accumulate independently of holiday gifts. The fitness app can encourage exercise and has no direct effect on infection risk.
 
 The scenario script reports paired differences across seeds with two-sided Student t intervals and an extra-draw placebo. Worker and household mood are endpoints for the same people in all three branches. Diner visits are paid visits since the fork. These exploratory intervals describe simulation variation across seeds and do not adjust for multiple comparisons.
+
+- Flu: CDC estimates 3–11% of Americans get symptomatic flu each season; household secondary attack rates run about 10–20%. The sim introduces about one case a day from outside and tunes transmission so a 45-day run infects about 6% with a ~1% peak, rather than the 98%-in-10-days burst the untuned model gave (calibrated, not fitted).
+- Venues have a hard cap: people heading to a full place pick another, so crowds stay near capacity (was 2.5–4× before).
+- Income floors: pension $68/day (about the 2026 average Social Security retired-worker benefit of ~$2,070/month), carer aid $33/day where no other adult earns, disability $45/day for a lone adult not seeking work (last two unverified, rough).
 
 ## 8. December
 

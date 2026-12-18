@@ -137,3 +137,13 @@ test('supervision: pupils at school by 08:10 on Fri 18 Dec, no under-5s in bars,
   }
   assert.ok(alone / checks / young.length < 0.03, `${((alone / checks / young.length) * 100).toFixed(1)}% of 5–7-year-olds home alone on average`);
 });
+
+test('pets: apartment pets stay indoors between walks, so no doorstep has a crowd of animals', () => {
+  const w = createWorld(5, N);
+  while (w.t < at(0, 8)) step(w);
+  const seen = new Map<string, number>();
+  for (const a of w.animals) if (a.owner >= 0 && a.state !== 'inside' && a.state !== 'follow' && a.state !== 'gone') {
+    const k = `${Math.round(a.home.x)},${Math.round(a.home.z)}`; seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  assert.ok(Math.max(0, ...seen.values()) <= 3, `${Math.max(...seen.values())} pets idle at one doorstep`);
+});

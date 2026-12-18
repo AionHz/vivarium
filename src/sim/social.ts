@@ -145,7 +145,10 @@ function askOut(w: WorldState, a: Person, b: Person, rb: Rel) {
   a.thought = `date with ${b.first} 😊`; b.thought = `date with ${a.first} 😳`;
 }
 
+const names = (a: Person, b: Person) => `${a.first} ${a.last} & ${b.first} ${b.last}`;
+
 /** Called when an appointment ends. */
+
 export function finishAppt(w: WorldState, apptId: number) {
   const ap = w.appts.find((x) => x.id === apptId);
   if (!ap || ap.done) return;
@@ -155,7 +158,8 @@ export function finishAppt(w: WorldState, apptId: number) {
   const [a, b] = ap.people.map((i) => w.people[i]);
   const ra = relOf(w, a, b), rb = relOf(w, b, a);
   const endDating = () => {
-    if (ra.dating || rb.dating) post(w, '💔', `${a.first} & ${b.first} broke up`, -1, a.id);
+    if (ra.dating || rb.dating) post(w, '💔', `${names(a, b)} broke up`, -1, a.id);
+    if (ra.dates) ra.ex = rb.ex = true;
     ra.dating = rb.dating = false;
     ra.dates = rb.dates = 0;
     ra.rom *= 0.3; rb.rom *= 0.3;
@@ -184,8 +188,8 @@ export function finishAppt(w: WorldState, apptId: number) {
     remember(w, a, '💕', `great date with ${b.first}`, 0.6, 4 * DAY); remember(w, b, '💕', `great date with ${a.first}`, 0.6, 4 * DAY);
     if (ra.dates >= 2 && !ra.dating) {
       ra.dating = rb.dating = true; w.counters.couples++;
-      post(w, '💕', `${a.first} & ${b.first} are a couple`, 1, a.id);
-    } else if (ra.dates === 1) post(w, '🌹', `${a.first} & ${b.first} went on a first date`, 1, a.id);
+      post(w, '💕', `${names(a, b)} ${ra.ex ? 'are back together' : 'are a couple'}`, 1, a.id);
+    } else if (ra.dates === 1) post(w, '🌹', `${names(a, b)} ${ra.ex ? 'are giving it another go' : 'went on a first date'}`, 1, a.id);
     // schedule another
     const next = dateSlot(w, a, b, Math.floor(ap.t / DAY) + Math.floor(range(w.rng, 2, 6)), w.places[ap.placeId]);
     if (next) w.appts.push({ id: w.counters.appts++, t: next.t, placeId: next.place.id, people: [a.id, b.id], kind: 'date', dur: DATE_DUR, done: false });
@@ -200,7 +204,7 @@ export function finishAppt(w: WorldState, apptId: number) {
 // after a grace period. Decay and pruning thresholds are simulation estimates.
 // Families repair after rows (attachment and commitment; Gottman's repair attempts): each day a kin tie
 // recovers 5% of the way toward its attachment baseline. Baselines and rate are simulation estimates.
-const KIN_BASE: Record<NonNullable<Rel['kin']>, number> = { spouse: 0.55, partner: 0.5, parent: 0.6, child: 0.6, sibling: 0.35 };
+const KIN_BASE: Record<NonNullable<Rel['kin']>, number> = { spouse: 0.55, partner: 0.5, parent: 0.6, child: 0.6, sibling: 0.35, grandparent: 0.55, grandchild: 0.55, 'in-law': 0.3 };
 
 export function fadeTies(w: WorldState) {
   for (const p of w.people) for (const [id, r] of p.rels) {
@@ -251,6 +255,34 @@ export function socialTick(w: WorldState) {
     }
     flu(w, ps, pl, crowd);
   }
+  hallways(w, busy);
+}
+
+/** Neighbours pass on the stairs or over the fence: brief hellos keep ties alive and, slowly, turn
+ *  strangers in the same building into acquaintances (propinquity, Festinger et al. 1950). */
+function hallways(w: WorldState, busy: Uint8Array) {
+  const hour = (w.t % DAY) / 60;
+  if (hour < 7 || hour > 21) return;
+  const near = new Map<number, Person[]>();
+  for (const p of w.people) {
+    if (!p.alive || p.mode !== 'at' || p.placeId !== p.home || p.activity === 'sleep' || p.activity === 'sick' || p.age < 6) continue;
+    const pl = w.places[p.home];
+    const key = pl.kind === 'apartment' ? pl.id : -1 - pl.seg; // one building, or one street of houses
+    let arr = near.get(key); if (!arr) near.set(key, arr = []); arr.push(p);
+  }
+  for (const [key, ps] of near) {
+    if (ps.length < 2) continue;
+    const q = key >= 0 ? 0.06 : 0.03; // a shared lobby makes run-ins likelier than a December front yard
+    for (const a of ps) {
+      if (busy[a.id] || !chance(w.rng, q)) continue;
+      let b = pick(w.rng, ps);
+      for (let k = 0; k < 5 && (b === a || b.household === a.household || !a.rels.has(b.id)); k++) b = pick(w.rng, ps);
+      if (b === a || b.household === a.household || busy[b.id]) continue;
+      if (!a.rels.has(b.id) && !chance(w.rng, 0.04 + (a.traits.E + b.traits.E) * 0.06)) continue; // usually a nod, no names
+      busy[a.id] = busy[b.id] = 1;
+      interact(w, a, b, 0.4);
+    }
+  }
 }
 
 const activityChat = (a: string) => a === 'work' ? 0.35 : a === 'school' ? 0.8 : a === 'worship' ? 0.5 : a === 'shop' ? 0.25 : a === 'sick' ? 0.15 : a === 'clinic' ? 0.1 : a === 'leisure' ? 0.4 : 1;
@@ -260,7 +292,9 @@ function flu(w: WorldState, ps: Person[], pl: Place, crowd: number) {
   const contagious = ps.filter((p) => p.infected >= 0 && w.t - p.infected > 720 && w.t - p.infected < 6 * DAY);
   if (!contagious.length) return;
   const home = pl.kind === 'house' || pl.kind === 'apartment';
-  const beta = (home ? 0.02 : 0.006 * Math.min(1, 8 / crowd) * 4) * contagious.length;
+  // per 10-min tick per contagious person; tuned so a household catches it ~15% of the time (secondary attack rate
+  // 10–20%) and the town's season stays at a few % symptomatic at peak instead of everyone at once
+  const beta = (home ? 0.001 : 0.0012 * Math.min(1, 8 / crowd)) * contagious.length;
   for (const p of ps) {
     if (p.infected >= 0 || p.immuneUntil > w.t) continue;
     if (chance(w.rng, beta)) {
