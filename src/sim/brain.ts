@@ -1,7 +1,7 @@
 // How a person decides what to do next: obligations → appointments → sleep → free-time utility choice.
 // Utility AI in the spirit of The Sims' "advertising objects", with Big Five personality modulating each option.
 import { finishExperience, preference } from './experience.ts';
-import { DRIVE_MPM, LANE, SIDEWALK, VENUES, WALK_MPM } from './data.ts';
+import { DRIVE_MPM, LANE, SIDEWALK, TRANSIT_MPM, VENUES, WALK_MPM } from './data.ts';
 import { DAY, dow, holiday, holidayClose, isDark, minuteOfDay, schoolDay } from './calendar.ts';
 import { chance, clamp, gauss, rand, range, weighted } from './rng.ts';
 import { loopRoute, nearestOf, route, travelDist, venuesOf } from './town.ts';
@@ -105,8 +105,11 @@ export function travelPlan(w: WorldState, p: Person, from: Place, to: Place) {
   const d = travelDist(w, from, to);
   const bad = w.weather.snow > 0.3 || w.weather.rain > 0.3 || w.weather.tempC < -7;
   const drive = p.hasCar && p.age >= 17 && !hasProduct(w, p, 'mobility') && (d > 700 || (d > 320 && (bad || p.age > 70)));
-  const speed = drive ? DRIVE_MPM * (w.weather.storm ? 0.55 : w.weather.snowDepth > 5 ? 0.8 : 1) : walkSpeed(w, p);
-  return { d, drive, speed, min: d / speed + (drive ? 2 : 0) };
+  // the subway: beyond ~1.2 km most New Yorkers ride rather than walk. Door to door, including the walk to the
+  // station and the wait, it averages about 15 km/h (programmed; NYC subway trains average ~17 mph moving)
+  const transit = !drive && w.transit && d > 1200 && p.age >= 6;
+  const speed = drive ? DRIVE_MPM * (w.weather.storm ? 0.55 : w.weather.snowDepth > 5 ? 0.8 : 1) * (w.region === 'manhattan' ? 0.4 : 1) : transit ? TRANSIT_MPM : walkSpeed(w, p);
+  return { d, drive, transit, speed, min: d / speed + (drive ? 2 : transit ? 4 : 0) };
 }
 
 /** Send p to place with an activity. `until` = absolute end time (minutes). */
@@ -120,7 +123,7 @@ export function go(w: WorldState, p: Person, dest: Place, act: Activity, until: 
   const plan = travelPlan(w, p, fromPlace, dest);
   const from = p.mode === 'travel' ? { x: p.x, z: p.z } : undefined;
   const r = route(w, fromPlace, dest, plan.drive ? LANE : SIDEWALK, from);
-  p.path = r.pts; p.pathLen = r.len; p.pathPos = 0; p.speed = plan.speed; p.driving = plan.drive;
+  p.path = r.pts; p.pathLen = r.len; p.pathPos = 0; p.speed = plan.speed; p.driving = plan.drive; p.transit = plan.transit;
   w.places[p.placeId].load--; dest.load++;
   p.mode = 'travel'; p.placeId = dest.id;
   p.until = Math.max(until, w.t + Math.ceil(r.len / plan.speed) + 1);
@@ -132,7 +135,7 @@ export function loop(w: WorldState, p: Person, act: Activity, laps: number) {
   const r = loopRoute(w, home, SIDEWALK, laps);
   p.outing = undefined;
   p.experience = { t: w.t, mood: p.mood, act, place: -1 }; // the route, not the home, earns the reward
-  p.activity = act; p.path = r.pts; p.pathLen = r.len; p.pathPos = 0; p.driving = false;
+  p.activity = act; p.path = r.pts; p.pathLen = r.len; p.pathPos = 0; p.driving = false; p.transit = false;
   p.speed = act === 'exercise' ? 150 : walkSpeed(w, p) * 0.8;
   p.mode = 'travel';
   p.until = w.t + Math.ceil(r.len / p.speed) + 1;
@@ -409,8 +412,8 @@ export function decide(w: WorldState, p: Person) {
   go(w, p, o.place, o.act, Math.max(end, t + travel + 10));
   for (const k of minded) if (o.place !== home || k.placeId !== k.home) {
     go(w, k, o.place, o.act === 'work' ? 'home' : o.act, p.until); k.escort = p.id; if (o.act === 'visit') k.hostHh = o.host ?? -1;
-    // the children ride in the car instead of trailing a kilometre behind it on foot
-    if (p.mode === 'travel' && p.driving && w.places[k.placeId] === o.place) { k.path = p.path; k.pathLen = p.pathLen; k.pathPos = 0; k.speed = p.speed; k.driving = true; k.until = p.until; }
+    // the children ride in the car (or on the subway) instead of trailing a kilometre behind on foot
+    if (p.mode === 'travel' && (p.driving || p.transit) && w.places[k.placeId] === o.place) { k.path = p.path; k.pathLen = p.pathLen; k.pathPos = 0; k.speed = p.speed; k.driving = p.driving; k.transit = p.transit; k.until = p.until; }
     if (k.why) k.why = { ...k.why, kind: 'duty', act: k.activity, t, options: [] }; // the record says why: they came along
   }
   if (o.act === 'visit' && o.host !== undefined) p.hostHh = o.host;

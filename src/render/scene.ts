@@ -6,11 +6,12 @@ import { personThought } from '../sim/world.ts';
 import type { WorldState, Vec2 } from '../sim/types.ts';
 import { actors, type Mode, type Selection } from './actors.ts';
 import { town } from './town.ts';
+import { city, type CityMap } from './city.ts';
 import { traffic } from './traffic.ts';
 import { precipitation } from './weather.ts';
 import { fireworks } from './fireworks.ts';
 
-export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>void) {
+export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>void,map?:CityMap) {
   const {minX,maxX,minZ,maxZ}=w.bounds;
   const span=Math.max(maxX-minX,maxZ-minZ);
   const scene=new T.Scene(), camera=new T.OrthographicCamera(-1,1,1,-1,1,span*4);
@@ -41,7 +42,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     value.copy(goal).addScaledVector(delta.add(change),decay);
     velocity.addScaledVector(change,-frequency).multiplyScalar(decay);
   }
-  const landscape=town(scene,w), crowd=actors(scene,w), vehicles=traffic(scene,w), weather=precipitation(scene), show=fireworks(scene,w);
+  const landscape=map ? city(scene,w,map) : town(scene,w), crowd=actors(scene,w), vehicles=map ? noTraffic : traffic(scene,w), weather=precipitation(scene), show=fireworks(scene,w);
   const hemi=new T.HemisphereLight(0xd7eaff,0x9d8f85), key=new T.DirectionalLight();
   key.castShadow=true; key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{near:10,far:span*3});
@@ -271,3 +272,8 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   };
 }
 export type View = ReturnType<typeof createScene>;
+
+// Real maps don't run the small town's through traffic (its gates, trains and river boats are Millbrook's).
+const noTraffic:ReturnType<typeof traffic>={
+  sync() {}, draw() {}, headlights() {}, pick:()=>null,
+} as unknown as ReturnType<typeof traffic>;

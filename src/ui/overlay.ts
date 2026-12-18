@@ -28,7 +28,7 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
   const panel=(name:string,icon:'feed'|'activity',extra='')=>`<section class="glass dock" id="${name}"><button class="panel-title" data-action="${name}" aria-label="${name}" title="${name}">${svg(icon)}<span>${name}</span><small></small>${svg('down')}</button>${extra}<div class="rows"></div></section>`;
   const split=`<div class="cohort">${svg('group')}<select aria-label="Compare two groups"><option value="">None</option>${COHORTS.map(c=>`<option value="${c.key}">${escape(c.labels.join(' · '))}</option>`).join('')}</select><span class="legend"></span></div>`;
   root.insertAdjacentHTML('beforeend',`
-    <div class="top"><div id="brand" class="glass"><span class="mark">${svg('logo')}</span><div><strong>Vivarium</strong><small>${escape(w.cityName)}</small></div>
+    <div class="top"><div id="brand" class="glass"><span class="mark">${svg('logo')}</span><div><strong>Vivarium</strong><select class="region" aria-label="Region">${(['millbrook','manhattan'] as const).map(k=>`<option value="${k}"${w.region===k?' selected':''}>${k==='millbrook'?'Millbrook':'Manhattan, NY'}</option>`).join('')}</select></div>
       <button data-action="resident" title="Inspect a resident" aria-label="Inspect a resident">${svg('group')}<span></span></button></div>
     <div class="glass" id="clock">
       <div class="date"><strong></strong><small></small><small class="holiday" hidden></small></div><div id="weather"></div><div class="pace">
@@ -150,6 +150,11 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
   }
   topics.onchange=()=>{ state.topic=Number(topics.value); };
   chooseMode('activity'); setSpeed(play.speed);
+  root.querySelector<HTMLSelectElement>('#brand select.region')!.addEventListener('change',e=>{
+    const region=(e.target as HTMLSelectElement).value;
+    try { localStorage.setItem('vivarium.region',region); } catch { /* private mode: the URL still carries it */ }
+    const url=new URL(location.href); url.searchParams.set('region',region); location.href=url.toString();
+  });
   root.addEventListener('click',e=>{
     const b=(e.target as Element).closest('button');
     if (!b) return;

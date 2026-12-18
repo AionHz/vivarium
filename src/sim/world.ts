@@ -16,6 +16,7 @@ import { mediaDaily, mediaHourly, seedMedia } from './media.ts';
 import { careersDaily, seedCareers } from './careers.ts';
 import { chance, clamp, makeRng, pairHash, rand, range } from './rng.ts';
 import { buildTown, pointAt } from './town.ts';
+import { buildCity, type MapData } from './city.ts';
 import type { Activity, Need, Person, Place, Sample, WorldState } from './types.ts';
 
 /** Need decay per hour while awake (sleep refills energy; food refills hunger). Tuned so a day has ~3 meals and ~8 h sleep. */
@@ -28,7 +29,8 @@ const PENSION = 68, BENEFIT = 34; // $/day: Social Security (avg retired-worker 
 const CARER_AID = 33, DISABILITY = 45;
 const PAID = new Set(['eatout', 'socialize', 'leisure', 'shop', 'exercise', 'clinic', 'date']);
 
-export function createWorld(seed = 20261218, targetPeople = 6000): WorldState {
+/** Builds a world: the fictional small town, or a real place when its map data is passed (see src/sim/maps). */
+export function createWorld(seed = 20261218, targetPeople = 6000, map?: MapData): WorldState {
   const rng = makeRng(seed);
   const w: WorldState = {
     seed, rng, ambientRng: makeRng(seed ^ 0x9e3779b9), weatherRng: makeRng(seed ^ 0x85ebca6b), pantry: [], sitter: [], t: 6 * 60 - 1, nodes: [], roads: [], dist: new Float32Array(0), next: new Int16Array(0),
@@ -37,9 +39,9 @@ export function createWorld(seed = 20261218, targetPeople = 6000): WorldState {
     feed: [], samples: [], hist: { n: 0, t: [] },
     counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, quits: 0, hires: 0, expansions: 0, referrals: 0, introductions: 0, reunions: 0, dates: 0, couples: 0, births: 0, builds: 0, sites: 0, moveIns: 0, starts: 0, args: 0, fights: 0, reported: 0, raises: 0, promotions: 0 },
     bounds: { minX: 0, maxX: 0, minZ: 0, maxZ: 0 }, woods: { x: 0, z: 0, w: 0, d: 0 }, river: { x: 0, w: 0, z0: 0, z1: 0 },
-    cityName: '', fields: { x: 0, z: 0, w: 0, d: 0 }, outage: false, outgroupBias: 0.35,
+    cityName: '', region: 'millbrook', climate: { mean: 15, amp: 15.5 }, transit: false, fields: { x: 0, z: 0, w: 0, d: 0 }, outage: false, outgroupBias: 0.35,
   };
-  buildTown(w, rng);
+  if (map) buildCity(w, rng, map, targetPeople); else buildTown(w, rng);
   populate(w, rng, targetPeople);
   seedGrowth(w);
   seedProgress(w);
@@ -242,7 +244,7 @@ function toddler(w: WorldState, p: Person) {
       return;
     }
   }
-  p.mode = c.mode; p.placeId = c.placeId; p.driving = c.driving; p.pause = c.pause;
+  p.mode = c.mode; p.placeId = c.placeId; p.driving = c.driving; p.transit = c.transit; p.pause = c.pause;
   p.activity = TODDLER_ACT[c.activity] ?? c.activity;
   p.x = c.x + Math.sin(c.heading + 1.6) * 0.7; p.z = c.z + Math.cos(c.heading + 1.6) * 0.7; p.heading = c.heading;
   p.until = c.until;
@@ -401,7 +403,7 @@ function occupancy(w: WorldState) {
 /** Drawn on screen: anyone outdoors (walking, driving, in a park, shovelling). Indoors is hidden. */
 export function isVisible(w: WorldState, p: Person): boolean {
   if (!p.alive) return false;
-  if (p.mode === 'travel') return true;
+  if (p.mode === 'travel') return !p.transit;
   const pl = w.places[p.placeId];
   return pl.outdoor || p.activity === 'shovel';
 }

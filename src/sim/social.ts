@@ -311,7 +311,7 @@ function flu(w: WorldState, ps: Person[], pl: Place, crowd: number) {
 export function streetTick(w: WorldState) {
   const cell = 8, grid = new Map<number, Person[]>();
   for (const p of w.people) {
-    if (!p.alive || p.mode !== 'travel' || p.driving || p.pause > w.t || p.activity === 'flee' || p.caregiver >= 0) continue; // a carried toddler isn't a passer-by
+    if (!p.alive || p.mode !== 'travel' || p.driving || p.transit || p.pause > w.t || p.activity === 'flee' || p.caregiver >= 0) continue; // a carried toddler isn't a passer-by
     const k = Math.floor(p.x / cell) * 4096 + Math.floor(p.z / cell);
     let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(p);
   }

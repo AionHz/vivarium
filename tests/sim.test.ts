@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorld, fork, step } from '../src/sim/world.ts';
-import { travelDist } from '../src/sim/town.ts';
+import { nextHop, nodeDist, travelDist } from '../src/sim/town.ts';
 import { growthTick } from '../src/sim/growth.ts';
 import { DAY, minuteOfDay } from '../src/sim/calendar.ts';
 import { isOpen } from '../src/sim/brain.ts';
@@ -204,4 +204,13 @@ test('careers: pay rises on job anniversaries, never falls, and promotions are s
     assert.ok(p.job.wage >= b.wage, `${p.first} went from ${b.wage} to ${p.job.wage}`);
   }
   assert.ok(w.counters.promotions <= w.counters.raises);
+});
+
+test('on-demand shortest paths (real maps) reach every connected intersection', () => {
+  // diagonal lengths aren't exact in float32: the heap must not mistake a stored, rounded distance for a stale entry
+  const w = { dist: [], next: [], nodes: [{ x: 1.3, z: 2.9 }, { x: 0.1, z: 0.7 }, { x: 0, z: 0 }],
+    roads: [{ a: 0, b: 1 }, { a: 1, b: 2 }] } as unknown as Parameters<typeof nodeDist>[0];
+  assert.ok(Number.isFinite(nodeDist(w, 0, 2)));
+  assert.equal(nextHop(w, 0, 2), 1);
+  assert.equal(nextHop(w, 1, 2), 2);
 });

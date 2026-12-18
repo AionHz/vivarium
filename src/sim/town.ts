@@ -19,8 +19,8 @@ const frontier = (i: number, j: number) => i >= 18 || j >= 14;
 const ROW_NAMES = ['Ridge Rd', '1st St', '2nd St', '3rd St', '4th St', '5th St', 'Main St', '7th St', '8th St', '9th St', '10th St', '11th St', 'Mill Rd', '13th St', '14th St', 'Quarry Rd'];
 const COL_NAMES = ['Western Ave', 'Ash Ave', 'Birch Ave', 'Cedar Ave', 'Dogwood Ave', 'Elm Ave', 'Grand Ave', 'Hickory Ave', 'Juniper Ave', 'Linden Ave', 'Maple Ave', 'West Bank Dr', 'East Bank Dr', 'Oak Ave', 'Pine Ave', 'Spruce Ave', 'Eastern Ave', 'Tamarack Ave', 'Walnut Ave', 'Willow Ave', 'Prairie Rd'];
 
-type Zone = Place['zone'];
-type Spec = { kind: PlaceKind | 'vacant'; span: number; floors?: number; staff?: number; name?: string };
+export type Zone = Place['zone'];
+export type Spec = { kind: PlaceKind | 'vacant'; span: number; floors?: number; staff?: number; name?: string };
 
 const HOUSE_COLORS = [0xe9e2d0, 0xc9d6df, 0xd8c3a5, 0xb7c4a4, 0xe3c9a8, 0xf0efe9, 0xa9b8c9, 0xd4a59a, 0xc2b8a3, 0x9fb1a0, 0xe6d3b3, 0xbfa58a];
 const ROOF_COLORS = [0x5b4a42, 0x3f4a55, 0x6e3b3b, 0x4a4a4a, 0x55606e, 0x7a5a3a];
@@ -67,7 +67,7 @@ function zoneOf(i: number, j: number): Zone | 'W' {
 }
 
 export function buildTown(w: WorldState, rng: Rng) {
-  w.cityName = 'Millbrook';
+  w.cityName = 'Millbrook'; w.region = 'millbrook';
   const nodes: Vec2[] = [];
   for (let j = 0; j <= NZ; j++) for (let i = 0; i <= NX; i++) nodes.push({ x: (i - NX / 2) * PITCH, z: (j - NZ / 2) * PITCH });
   const roads: Road[] = [];
@@ -215,7 +215,7 @@ function placeSide(w: WorldState, rng: Rng, used: Map<PlaceKind, number>, i: num
   }
 }
 
-function addPlace(w: WorldState, rng: Rng, used: Map<PlaceKind, number>, sp: Spec, zone: Zone, x: number, z: number, wd: number, dp: number, rot: number, seg: number, door: Vec2): Place {
+export function addPlace(w: WorldState, rng: Rng, used: Map<PlaceKind, number>, sp: Spec, zone: Zone, x: number, z: number, wd: number, dp: number, rot: number, seg: number, door: Vec2): Place {
   const kind = sp.kind as PlaceKind;
   const n = used.get(kind) ?? 0; used.set(kind, n + 1);
   const col = KIND_COLORS[kind];
@@ -268,7 +268,7 @@ export function roadIndex(w: WorldState, a: number, b: number): number {
   return i;
 }
 
-function projectOnRoad(w: WorldState, seg: number, p: Vec2): Vec2 {
+export function projectOnRoad(w: WorldState, seg: number, p: Vec2): Vec2 {
   const r = w.roads[seg]; const A = w.nodes[r.a], B = w.nodes[r.b];
   const dx = B.x - A.x, dz = B.z - A.z; const L2 = dx * dx + dz * dz;
   const t = Math.max(0, Math.min(1, ((p.x - A.x) * dx + (p.z - A.z) * dz) / L2));
@@ -297,6 +297,69 @@ function computeAllPairs(w: WorldState) {
 
 const d2 = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z);
 
+// Shortest paths. The small town keeps a full all-pairs table (w.dist/w.next). Real maps have thousands of
+// intersections, so there each destination's row is found on demand (Dijkstra) and a bounded number are kept.
+type Row = { dist: Float32Array; next: Int32Array };
+const graphs = new WeakMap<Road[], { adj: number[][]; len: number[][]; rows: Map<number, Row> }>();
+const MAX_ROWS = 900;
+function toward(w: WorldState, b: number): Row {
+  let g = graphs.get(w.roads);
+  if (!g) {
+    const adj: number[][] = w.nodes.map(() => []), len: number[][] = w.nodes.map(() => []);
+    for (const r of w.roads) {
+      const L = d2(w.nodes[r.a], w.nodes[r.b]);
+      adj[r.a].push(r.b); len[r.a].push(L); adj[r.b].push(r.a); len[r.b].push(L);
+    }
+    g = { adj, len, rows: new Map() };
+    graphs.set(w.roads, g);
+  }
+  const hit = g.rows.get(b);
+  if (hit) { g.rows.delete(b); g.rows.set(b, hit); return hit; }   // most recently used last
+  const n = w.nodes.length, dist = new Float32Array(n).fill(Infinity), next = new Int32Array(n).fill(-1);
+  dist[b] = 0; next[b] = b;
+  const heap: number[] = [b], key: number[] = [0];
+  const push = (v: number, k: number) => {
+    let i = heap.length; heap.push(v); key.push(k);
+    while (i > 0) { const up = (i - 1) >> 1; if (key[up] <= k) break; heap[i] = heap[up]; key[i] = key[up]; i = up; }
+    heap[i] = v; key[i] = k;
+  };
+  const pop = () => {
+    const top = heap[0], k = key[0], lv = heap.pop()!, lk = key.pop()!;
+    if (heap.length) {
+      let i = 0;
+      for (;;) {
+        let c = i * 2 + 1; if (c >= heap.length) break;
+        if (c + 1 < heap.length && key[c + 1] < key[c]) c++;
+        if (key[c] >= lk) break;
+        heap[i] = heap[c]; key[i] = key[c]; i = c;
+      }
+      heap[i] = lv; key[i] = lk;
+    }
+    return [top, k];
+  };
+  while (heap.length) {
+    const [u, du] = pop();
+    if (du > dist[u]) continue;
+    const au = g.adj[u], lu = g.len[u];
+    for (let k = 0; k < au.length; k++) {
+      const v = au[k], dv = du + lu[k];
+      if (dv < dist[v]) { dist[v] = dv; next[v] = u; push(v, dist[v]); }   // key = the stored (float32) value, so it never looks stale
+    }
+  }
+  const row = { dist, next };
+  g.rows.set(b, row);
+  if (g.rows.size > MAX_ROWS) g.rows.delete(g.rows.keys().next().value!);
+  return row;
+}
+/** Road distance between two intersections (m). */
+export function nodeDist(w: WorldState, a: number, b: number): number {
+  return w.dist.length ? w.dist[a * w.nodes.length + b] : toward(w, b).dist[a];
+}
+/** The next intersection on the shortest way from a to b. */
+export function nextHop(w: WorldState, a: number, b: number): number {
+  return w.next.length ? w.next[a * w.nodes.length + b] : toward(w, b).next[a];
+}
+
 // Route costs recur across people and venues. Keep the derived rows out of forks
 // and invalidate on construction. Float64 retains the exact uncached result.
 const distances = new WeakMap<WorldState, { builds: number; rows: Float64Array[] }>();
@@ -311,10 +374,10 @@ export function travelDist(w: WorldState, a: Place, b: Place): number {
   const row = cache.rows[a.id] ??= new Float64Array(w.places.length);
   if (row[b.id]) return row[b.id];
   if (a.seg === b.seg) return row[b.id] = d2(a.roadPt, b.roadPt) + 2;
-  const n = w.nodes.length; const ra = w.roads[a.seg], rb = w.roads[b.seg];
+  const ra = w.roads[a.seg], rb = w.roads[b.seg];
   let best = Infinity;
   for (const ea of [ra.a, ra.b]) for (const eb of [rb.a, rb.b]) {
-    const d = d2(a.roadPt, w.nodes[ea]) + w.dist[ea * n + eb] + d2(w.nodes[eb], b.roadPt);
+    const d = d2(a.roadPt, w.nodes[ea]) + nodeDist(w, ea, eb) + d2(w.nodes[eb], b.roadPt);
     if (d < best) best = d;
   }
   return row[b.id] = best + 2;
@@ -326,13 +389,13 @@ function centreRoute(w: WorldState, a: Place, b: Place): Vec2[] {
   const n = w.nodes.length; const ra = w.roads[a.seg], rb = w.roads[b.seg];
   let best = Infinity, bea = ra.a, beb = rb.a;
   for (const ea of [ra.a, ra.b]) for (const eb of [rb.a, rb.b]) {
-    const d = d2(a.roadPt, w.nodes[ea]) + w.dist[ea * n + eb] + d2(w.nodes[eb], b.roadPt);
+    const d = d2(a.roadPt, w.nodes[ea]) + nodeDist(w, ea, eb) + d2(w.nodes[eb], b.roadPt);
     if (d < best) { best = d; bea = ea; beb = eb; }
   }
   const pts: Vec2[] = [a.roadPt];
   let cur = bea; let guard = 0;
   pts.push(w.nodes[cur]);
-  while (cur !== beb && guard++ < 200) { cur = w.next[cur * n + beb]; if (cur < 0) break; pts.push(w.nodes[cur]); }
+  while (cur !== beb && guard++ < n) { cur = nextHop(w, cur, beb); if (cur < 0) break; pts.push(w.nodes[cur]); }
   pts.push(b.roadPt);
   return dedupe(pts);
 }
@@ -381,6 +444,12 @@ export function loopRoute(w: WorldState, p: Place, offset: number, laps = 1): Ro
   const r = w.roads[p.seg]; const A = w.nodes[r.a], B = w.nodes[r.b];
   // the block lies on the side of the door relative to the road
   const sx = Math.sign(p.door.x - p.roadPt.x), sz = Math.sign(p.door.z - p.roadPt.z);
+  if (w.region !== 'millbrook') {
+    const c: Vec2[] = [p.roadPt];
+    for (let i = 0; i < laps; i++) c.push(A, B);
+    c.push(p.roadPt);
+    return flat(dedupe([p.door, ...offsetRight(dedupe(c), offset), p.door]));
+  }
   const horiz = Math.abs(A.z - B.z) < 1;
   const dx = horiz ? 0 : sx * PITCH, dz = horiz ? sz * PITCH : 0;
   const corners: Vec2[] = [A, { x: A.x + dx, z: A.z + dz }, { x: B.x + dx, z: B.z + dz }, B];

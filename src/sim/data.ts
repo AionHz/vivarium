@@ -8,6 +8,7 @@ export const SOLAR_NOON = 12 * 60 + 25; // minutes, Eastern-time town slightly w
 
 export const WALK_MPM = 78;  // ~1.3 m/s
 export const DRIVE_MPM = 560; // ~21 mph average incl. stops
+export const TRANSIT_MPM = 250; // subway door to door incl. walk and wait (~15 km/h, programmed)
 export const SIDEWALK = 6.2; // pedestrians walk this far right of road centre
 export const LANE = 2.4;
 

@@ -28,7 +28,7 @@ function nearestPerson(x: number, z: number, r: number): Person | null {
   }
   return best;
 }
-const visibleOutside = (p: Person) => p.mode === 'travel' && !p.driving;
+const visibleOutside = (p: Person) => p.mode === 'travel' && !p.driving && !p.transit;
 
 /** Land animals stay on their own bank: a target in the river, or across it, is pulled back to this side. */
 function keepBank(w: WorldState, a: Animal) {

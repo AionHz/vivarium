@@ -197,3 +197,13 @@ creatorShare13plus: 0.18 // Edison 2025 (secondary)
 patentsPer1kIowa: 0.9 // Patent Leaderboard 2025
 quitsPerMonth: 0.020 // BLS JOLTS 2025 average
 ```
+
+## 13. Manhattan, New York (real-map region)
+
+What's real and where it comes from:
+- **Streets, buildings, parks, water, piers:** OpenStreetMap (Geofabrik New York extract, 2026-12). All ~79k building footprints (and mapped `building:part`s, which give towers their setbacks) are drawn at their mapped height (`height`, else `building:levels` × 3.3 m + 1 m, else 10 m); facade style comes from `building:material`/`building` tags and height (glass towers, pre-war stone, brownstone, brick walk-up, industrial, civic).
+- **Shoreline:** NYC Department of City Planning borough boundaries (NYC Open Data `gthc-hcne`, water excluded). New Jersey is a hand-traced outline (Bayonne to Englewood Cliffs), accurate to roughly 100 m.
+- **Bridges:** deck and tower heights are approximate published clearances/heights: Brooklyn Bridge towers 84 m, GWB 184 m, Manhattan Bridge 103 m, Williamsburg 101 m.
+- **Climate:** Central Park 1991–2020 normals (NOAA NCEI): January high 4.2 °C, July high 29.4 °C.
+- **People:** the simulation runs a sample of residents (default 6,000, not 1.6 million). Venues are sampled at the small town's per-resident rate, placed in real buildings, so their spread follows the real city. About 22% of residents own a car (ACS: roughly 1 in 5 Manhattan households); the rest walk or take the subway (modelled as a 250 m/min trip between the nearest street points).
+- **Not modelled yet:** traffic in Manhattan (switched off), roof shapes and spires (flat roofs), the other boroughs beyond ~1.2 km of Manhattan (only their towers over 60 m are drawn), deer/horses/cows (left out on purpose).

@@ -1,0 +1,517 @@
+import * as T from 'three';
+import { foliage, minuteOfDay } from '../sim/calendar.ts';
+import type { Place, Weather, WorldState } from '../sim/types.ts';
+
+// Real-map regions (Manhattan first). Draws what scripts/map/manhattan.py extracted from OpenStreetMap:
+// the shoreline, parks, water, every street at its mapped width, and every building footprint extruded to its
+// mapped height. Facades are drawn in the shader as window grids whose rhythm follows the building's style
+// (tenement brick, glass curtain wall, pre-war limestone, modern concrete, loft, brownstone, civic), so a block
+// reads like the real one from above without a model per building. Visual only: never touches w.rng.
+
+export interface CityMap {
+  origin: [number, number]; q: number; attribution: string;
+  land: [number, number[][]][];
+  water: [number, number[][]][];
+  green: [string, number[][]][];
+  roads: [number, number, number, number, number[]][];
+  /** style, base, top, wall colour, roof colour, rings, roof: 0 flat or [1 pointed | 2 dome | 3 skillion, roof height, downhill bearing or -1] */
+  buildings: [number, number, number, number, number, number[][], (0 | [number, number, number])?][];
+  labels: [string, number, number, string][];
+  names: string[];
+}
+
+type Ring = T.Vector2[];
+/** Hand-traced Hudson / Upper Bay shore of New Jersey, Bayonne to Englewood Cliffs (lat, lon), closed inland. */
+const NEW_JERSEY: [number, number][] = [
+  [40.648, -74.30], [40.648, -74.09], [40.652, -74.070], [40.670, -74.065], [40.690, -74.055], [40.705, -74.045],
+  [40.716, -74.033], [40.728, -74.030], [40.737, -74.027], [40.750, -74.023], [40.760, -74.020], [40.775, -74.010],
+  [40.790, -73.998], [40.810, -73.985], [40.830, -73.973], [40.851, -73.962], [40.870, -73.948], [40.890, -73.938],
+  [40.910, -73.930], [40.920, -73.927], [40.920, -74.30],
+];
+const unpack = (flat: number[], q: number): Ring => {
+  const out: Ring = [];
+  let x = 0, z = 0;
+  for (let i = 0; i < flat.length; i += 2) { x += flat[i]; z += flat[i + 1]; out.push(new T.Vector2(x * q, z * q)); }
+  return out;
+};
+const area = (r: Ring) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], n = r[(i + 1) % r.length]; a += p.x * n.y - n.x * p.y; } return a / 2; };
+const hash = (n: number) => { let h = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+function inside(x: number, z: number, r: Ring) {
+  let c = false;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const a = r[i], b = r[j];
+    if ((a.y > z) !== (b.y > z) && x < a.x + (z - a.y) * (b.x - a.x) / (b.y - a.y)) c = !c;
+  }
+  return c;
+}
+const inPolygon = (x: number, z: number, rings: Ring[]) => inside(x, z, rings[0]) && !rings.slice(1).some(h => inside(x, z, h));
+const bbox = (r: Ring) => { const b = [Infinity, -Infinity, Infinity, -Infinity]; for (const p of r) { b[0] = Math.min(b[0], p.x); b[1] = Math.max(b[1], p.x); b[2] = Math.min(b[2], p.y); b[3] = Math.max(b[3], p.y); } return b; };
+
+/** Growable vertex soup for one chunk: position, normal, colour, plus a free vec3 for the shader. */
+class Soup {
+  p: number[] = []; n: number[] = []; c: number[] = []; f: number[] = []; i: number[] = [];
+  vert(x: number, y: number, z: number, nx: number, ny: number, nz: number, col: T.Color, f0 = 0, f1 = 0, f2 = 0) {
+    this.p.push(x, y, z); this.n.push(nx, ny, nz); this.c.push(col.r, col.g, col.b); this.f.push(f0, f1, f2);
+    return this.p.length / 3 - 1;
+  }
+  geometry() {
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(this.p, 3));
+    g.setAttribute('normal', new T.Float32BufferAttribute(this.n, 3));
+    g.setAttribute('color', new T.Float32BufferAttribute(this.c, 3));
+    g.setAttribute('facade', new T.Float32BufferAttribute(this.f, 3));
+    const count = this.p.length / 3;
+    g.setIndex(count > 65535 ? new T.Uint32BufferAttribute(this.i, 1) : new T.Uint16BufferAttribute(this.i, 1));
+    g.computeBoundingSphere(); g.computeBoundingBox();
+    return g;
+  }
+}
+/** Flat polygon (with holes) at height y, facing up. */
+type Height = number | ((x: number, z: number) => number);
+const at = (y: Height, p: T.Vector2) => typeof y === 'number' ? y : y(p.x, p.y);
+function flat(s: Soup, rings: Ring[], y: Height, col: T.Color, kind = 0, n = UP) {
+  const outer = rings[0], holes = rings.slice(1).filter(h => h.length >= 3);
+  if (outer.length < 3) return;
+  const faces = T.ShapeUtils.triangulateShape(outer, holes);
+  const pts = [outer, ...holes].flat();
+  const base = s.p.length / 3;
+  for (const p of pts) s.vert(p.x, at(y, p), p.y, n.x, n.y, n.z, col, p.x, kind, 0);
+  for (const [a, b, c] of faces) {
+    const A = pts[a], B = pts[b], C = pts[c];
+    const up = (B.y - A.y) * (C.x - A.x) - (B.x - A.x) * (C.y - A.y);   // y of (B-A)×(C-A)
+    if (up >= 0) s.i.push(base + a, base + b, base + c); else s.i.push(base + a, base + c, base + b);
+  }
+}
+/** Vertical walls around each ring from y0 to y1, facing out of the solid. u runs along the wall in metres. */
+function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, style: number, seed: number) {
+  rings.forEach((r, k) => {
+    const ccw = area(r) > 0;
+    let u = 0;
+    for (let i = 0; i < r.length; i++) {
+      const a = r[i], b = r[(i + 1) % r.length], dx = b.x - a.x, dz = b.y - a.y, L = Math.hypot(dx, dz);
+      if (L < .01) continue;
+      // outward is to the right of travel for a counter-clockwise outer ring; holes face into the courtyard
+      let nx = dz / L, nz = -dx / L;
+      if (ccw !== (k === 0)) { nx = -nx; nz = -nz; }
+      const u0 = Math.round(u / 1.3) * 1.3;   // start each wall on a whole bay so windows don't straddle corners
+      const a0 = s.vert(a.x, y0, a.y, nx, 0, nz, col, u0, style, seed), b0 = s.vert(b.x, y0, b.y, nx, 0, nz, col, u0 + L, style, seed);
+      const b1 = s.vert(b.x, at(y1, b), b.y, nx, 0, nz, col, u0 + L, style, seed), a1 = s.vert(a.x, at(y1, a), a.y, nx, 0, nz, col, u0, style, seed);
+      // the triangle a0,b0,b1 faces (-dz,dx); flip it when outward is the other way
+      if (-dz * nx + dx * nz > 0) s.i.push(a0, b0, b1, a0, b1, a1); else s.i.push(a0, b1, b0, a0, a1, b1);
+      u += L;
+    }
+  });
+}
+
+const UP = new T.Vector3(0, 1, 0);
+/** A pointed (1) or domed (2) roof over a ring: rings shrink toward the centre from the eaves up to the top. Flat-shaded. */
+function crown(s: Soup, ring: Ring, eave: number, top: number, shape: number, col: T.Color) {
+  let cx = 0, cz = 0;
+  for (const p of ring) { cx += p.x; cz += p.y; }
+  cx /= ring.length; cz /= ring.length;
+  const steps = shape === 2 ? 5 : 1;
+  const level = (k: number) => shape === 2 ? [Math.cos(k / steps * Math.PI / 2), eave + (top - eave) * Math.sin(k / steps * Math.PI / 2)] : [1 - k, eave + (top - eave) * k];
+  const A = new T.Vector3(), B = new T.Vector3(), C = new T.Vector3(), n = new T.Vector3(), e = new T.Vector3();
+  const tri = (a: T.Vector3, b: T.Vector3, c: T.Vector3) => {
+    n.subVectors(b, a).cross(e.subVectors(c, a));
+    if (n.lengthSq() < 1e-8) return;
+    n.normalize();
+    if (n.x * ((a.x + b.x + c.x) / 3 - cx) + n.z * ((a.z + b.z + c.z) / 3 - cz) + n.y * .01 < 0) n.negate();   // face away from the axis
+    const i = s.vert(a.x, a.y, a.z, n.x, n.y, n.z, col, a.x, 10, 0); s.vert(b.x, b.y, b.z, n.x, n.y, n.z, col, b.x, 10, 0); s.vert(c.x, c.y, c.z, n.x, n.y, n.z, col, c.x, 10, 0);
+    s.i.push(i, i + 1, i + 2);
+  };
+  const P = (p: T.Vector2, f: number, y: number, v: T.Vector3) => v.set(cx + (p.x - cx) * f, y, cz + (p.y - cz) * f);
+  for (let k = 0; k < steps; k++) {
+    const [f0, y0] = level(k), [f1, y1] = level(k + 1);
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const a0 = P(a, f0, y0, A).clone(), b0 = P(b, f0, y0, B).clone(), a1 = P(a, f1, y1, C).clone(), b1 = P(b, f1, y1, new T.Vector3());
+      tri(a0, b0, b1);
+      if (f1 > 1e-3) tri(a0, b1, a1);
+    }
+  }
+}
+/** Height of a one-slope (skillion) roof: highest on the uphill edge, falling by `rise` toward the downhill bearing. */
+function skillion(ring: Ring, top: number, rise: number, bearing: number): [(x: number, z: number) => number, T.Vector3] {
+  let deg = bearing;
+  if (deg < 0) {                          // no direction mapped: slope across the longest edge
+    let best = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length], L = a.distanceTo(b);
+      if (L > best) { best = L; deg = Math.atan2(b.x - a.x, -(b.y - a.y)) * 180 / Math.PI + 90; }
+    }
+  }
+  const dx = Math.sin(deg * Math.PI / 180), dz = -Math.cos(deg * Math.PI / 180);   // compass: north is -z
+  let lo = Infinity, hi = -Infinity;
+  for (const p of ring) { const d = p.x * dx + p.y * dz; lo = Math.min(lo, d); hi = Math.max(hi, d); }
+  const span = Math.max(.5, hi - lo), g = rise / span;
+  return [(x, z) => top - rise * Math.min(1, Math.max(0, (x * dx + z * dz - lo) / span)), new T.Vector3(g * dx, 1, g * dz).normalize()];
+}
+
+// palettes per facade style (see style_of in scripts/map/manhattan.py)
+const WALL = [
+  [0x8a4b3a, 0x9c5a43, 0x7a4436, 0xa8735a, 0x8f6a55, 0x9a7b66],   // brick tenement / walk-up
+  [0x6d8796, 0x5b7486, 0x7e98a5, 0x4f6676, 0x8aa1ad],             // glass curtain wall
+  [0xc9b99b, 0xbfae90, 0xd4c7ad, 0xb3a58c, 0xa89a82],             // pre-war limestone
+  [0xb9b6ae, 0xa7a49c, 0xcac7bf, 0x9c9a94, 0xd2cdc2],             // modern concrete
+  [0x8d7f6c, 0x9a8a75, 0x7c7568, 0x86705e],                       // loft / industrial
+  [0x6e4a3a, 0x7b5442, 0x8e5f48, 0xa07a63, 0x9a8070, 0x6b5546],   // brownstone / rowhouse
+  [0xd6cfbf, 0xc8c0ae, 0xbdb6a6, 0xcfc4ad],                       // civic stone
+];
+const ROOF = [0x7c7a76, 0x8a8782, 0x6f6d69, 0x96928b, 0x5f5f60];
+const GREEN: Record<string, number> = { park: 0x7fa463, garden: 0x86aa66, play: 0xb9a688, pitch: 0x6fa55a, grass: 0x8db06c, wood: 0x5d8a4c, sand: 0xd9cba3, pier: 0x9b968e, track: 0xa8634f };
+const ROAD = [0x8c8b88, 0x6e7177, 0x62666c, 0x56595f, 0xb8b0a2, 0xc2b79f];   // service, local, arterial, motorway, plaza, path
+const ROAD_Y = [.1, .11, .13, .15, .09, .08];
+// deck heights of the big water crossings (m above the water, approx. clearance)
+const DECK: Record<string, number> = {
+  'Brooklyn Bridge': 41, 'Manhattan Bridge': 41, 'Williamsburg Bridge': 41, 'Ed Koch Queensboro Bridge': 40, 'Queensboro Bridge': 40,
+  'George Washington Bridge': 65, 'Robert F. Kennedy Bridge': 41, 'Henry Hudson Bridge': 43, 'Washington Bridge': 46, 'Alexander Hamilton Bridge': 32,
+};
+// steel or stone towers on the suspension bridges, near each shore (height above the water, approx.)
+const TOWER: Record<string, [number, number, number]> = {   // height, colour, style
+  'Brooklyn Bridge': [84, 0xb7a68a, 2], 'Manhattan Bridge': [103, 0x8e9aa3, 4], 'Williamsburg Bridge': [101, 0x9aa3a8, 4], 'George Washington Bridge': [184, 0x9aa3a8, 4],
+};
+
+export function city(scene: T.Scene, w: WorldState, map: CityMap) {
+  const q = map.q, col = new T.Color(), tmp = new T.Color();
+  const cover = { value: 0 }, lights = { value: 0 }, clock = { value: 0 };
+  const CHUNK = 900;
+
+  // ---------------------------------------------------------------- water and land
+  const water = new T.Mesh(new T.PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2).translate(0, -1.6, 0),
+    new T.MeshStandardMaterial({ color: 0x3f6577, roughness: .32, metalness: .05 }));
+  scene.add(water);
+
+  const land: Ring[][] = map.land.map(([, rings]) => rings.map(r => unpack(r, q)));
+  const ground = new Soup(), edge = new Soup();
+  // New Jersey across the Hudson (outside the NYC borough data), so the river reads at its real width
+  const [lat0, lon0] = map.origin, kx = 111320 * Math.cos(lat0 * Math.PI / 180);
+  land.push([NEW_JERSEY.map(([la, lo]) => new T.Vector2((lo - lon0) * kx, -(la - lat0) * 111034))]);
+  for (const rings of land) {
+    flat(ground, rings, 0, col.setHex(rings === land[land.length - 1] ? 0xaaab9e : 0xb3ada2), 0);
+    walls(edge, rings, -2.2, 0, col.setHex(0x8b8780), 7, 0);
+  }
+  const green = new Soup();
+  const greens = map.green.map(([kind, rings]) => ({ kind, rings: rings.map(r => unpack(r, q)) }));
+  for (const g of greens) flat(green, g.rings, g.kind === 'pier' ? .3 : .04 + (g.kind === 'park' || g.kind === 'wood' ? 0 : .02), col.setHex(GREEN[g.kind] ?? 0x8db06c), g.kind === 'pier' ? 0 : 1);
+  const pools = new Soup();
+  const waters = map.water.map(([, rings]) => rings.map(r => unpack(r, q)));
+  // rivers and the harbour share the open water's colour (no seam at the polygon edge); small inland ponds are lighter
+  for (const rings of waters) { const b = bbox(rings[0]); flat(pools, rings, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x3f6577 : 0x4d7486), 2); }
+
+  // ground shader: snow cover on open ground, grass slightly greyer in winter
+  const season = { value: new T.Color(1, 1, 1) };
+  const groundMaterial = new T.MeshLambertMaterial({ vertexColors: true });
+  groundMaterial.onBeforeCompile = shader => {
+    shader.uniforms.cover = cover; shader.uniforms.season = season;
+    shader.vertexShader = 'attribute vec3 facade; varying float soft;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nsoft=facade.y;');
+    shader.fragmentShader = 'uniform float cover; uniform vec3 season; varying float soft;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      if(soft>.5 && soft<1.5) diffuseColor.rgb*=season;
+      if(soft<1.5) diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.96,1.),cover*(soft>.5 ? 1. : .55));
+    `);
+  };
+  const add = (g: T.BufferGeometry, m: T.Material, shadow = false, order = 0) => {
+    const mesh = new T.Mesh(g, m); mesh.receiveShadow = true; mesh.castShadow = shadow; mesh.renderOrder = order; scene.add(mesh); return mesh;
+  };
+  add(ground.geometry(), groundMaterial);
+  add(edge.geometry(), new T.MeshLambertMaterial({ vertexColors: true }));
+  add(green.geometry(), groundMaterial);
+  add(pools.geometry(), new T.MeshStandardMaterial({ vertexColors: true, roughness: .25, metalness: .05 }));
+
+  // ---------------------------------------------------------------- streets and bridges
+  const landBoxes = land.map(r => bbox(r[0]));
+  const onLand = (x: number, z: number) => land.some((rings, k) => { const b = landBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, rings); });
+  const roads = map.roads.map(([cls, width, flags, name, pts]) => ({ cls, width, bridge: (flags & 1) > 0, layer: flags >> 1, name: map.names[name], pts: unpack(pts, q) }));
+  // Each named water crossing rises to its real deck height over the water and ramps down over its approaches.
+  const crossings = new Map<string, { wet: T.Vector2[]; deck: number }>();
+  for (const r of roads) {
+    if (!r.bridge || !r.name || !DECK[r.name]) continue;
+    let c = crossings.get(r.name);
+    if (!c) crossings.set(r.name, c = { wet: [], deck: DECK[r.name] });
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], n = Math.ceil(a.distanceTo(b) / 15);
+      for (let k = 0; k <= n; k++) { const p = a.clone().lerp(b, k / n); if (!onLand(p.x, p.y)) c.wet.push(p); }
+    }
+  }
+  const bridgeEnds = new Map<string, number>();
+  const endKey = (p: T.Vector2) => `${Math.round(p.x)},${Math.round(p.y)}`;
+  for (const r of roads) if (r.bridge) for (const p of [r.pts[0], r.pts.at(-1)!]) bridgeEnds.set(endKey(p), (bridgeEnds.get(endKey(p)) ?? 0) + 1);
+  const heightAt = (r: typeof roads[number], p: T.Vector2, along: number, length: number) => {
+    if (!r.bridge) return 0;
+    const c = crossings.get(r.name);
+    if (c && c.wet.length) {
+      let d = Infinity;
+      for (const s of c.wet) d = Math.min(d, s.distanceToSquared(p));
+      const ramp = Math.max(250, c.deck * 9);
+      return c.deck * T.MathUtils.smootherstep(1 - Math.sqrt(d) / ramp, 0, 1);
+    }
+    // overpasses and viaducts: a storey per layer, ramped where the bridge meets the ground
+    const H = 5.5 * Math.max(1, r.layer), ramp = 45;
+    const startFree = (bridgeEnds.get(endKey(r.pts[0])) ?? 0) < 2, endFree = (bridgeEnds.get(endKey(r.pts.at(-1)!)) ?? 0) < 2;
+    let k = 1;
+    if (startFree) k = Math.min(k, along / ramp);
+    if (endFree) k = Math.min(k, (length - along) / ramp);
+    return H * T.MathUtils.smoothstep(k, 0, 1);
+  };
+  const street = new Soup(), decks = new Soup();
+  for (const r of roads) {
+    if (r.pts.length < 2) continue;
+    let length = 0;
+    for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
+    const s = r.bridge ? decks : street, half = r.width / 2, base = ROAD_Y[r.cls];
+    col.setHex(ROAD[r.cls]);
+    if (r.bridge) col.multiplyScalar(1.08);
+    let along = 0;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], L = a.distanceTo(b);
+      if (L < .01) continue;
+      // split long bridge segments so the deck can follow its ramp
+      const parts = r.bridge ? Math.max(1, Math.ceil(L / 25)) : 1;
+      const dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, nx = -dz * half, nz = dx * half;
+      for (let k = 0; k < parts; k++) {
+        const t0 = k / parts, t1 = (k + 1) / parts;
+        const p0 = a.clone().lerp(b, t0), p1 = a.clone().lerp(b, t1);
+        // stretch each piece by half a width so corners overlap instead of leaving notches
+        const e0 = k === 0 ? Math.min(half, 6) : 0, e1 = k === parts - 1 ? Math.min(half, 6) : 0;
+        const x0 = p0.x - dx * e0, z0 = p0.y - dz * e0, x1 = p1.x + dx * e1, z1 = p1.y + dz * e1;
+        const y0 = base + heightAt(r, p0, along + L * t0, length), y1 = base + heightAt(r, p1, along + L * t1, length);
+        const v = [s.vert(x0 + nx, y0, z0 + nz, 0, 1, 0, col), s.vert(x0 - nx, y0, z0 - nz, 0, 1, 0, col),
+          s.vert(x1 - nx, y1, z1 - nz, 0, 1, 0, col), s.vert(x1 + nx, y1, z1 + nz, 0, 1, 0, col)];
+        // y of (v1-v0)×(v2-v0) decides which winding faces up
+        const ay = (-2 * nz) * (x1 - nx - x0 - nx) - (-2 * nx) * (z1 - nz - z0 - nz);
+        if (ay >= 0) s.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else s.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
+        if (r.bridge && Math.max(y0, y1) > 1.5) {          // deck edge girders
+          tmp.setHex(0x6c6f73);
+          for (const side of [1, -1]) {
+            const sx = nx * side, sz = nz * side, nn = Math.hypot(sx, sz) || 1;
+            const g = [s.vert(x0 + sx, y0 - 1.6, z0 + sz, sx / nn, 0, sz / nn, tmp), s.vert(x1 + sx, y1 - 1.6, z1 + sz, sx / nn, 0, sz / nn, tmp),
+              s.vert(x1 + sx, y1 + .5, z1 + sz, sx / nn, 0, sz / nn, tmp), s.vert(x0 + sx, y0 + .5, z0 + sz, sx / nn, 0, sz / nn, tmp)];
+            s.i.push(g[0], g[1], g[2], g[0], g[2], g[3], g[0], g[2], g[1], g[0], g[3], g[2]);
+          }
+        }
+      }
+      along += L;
+    }
+  }
+  const roadMaterial = new T.MeshLambertMaterial({ vertexColors: true, emissive: 0xffb15e, emissiveIntensity: 0 });
+  roadMaterial.onBeforeCompile = shader => {
+    shader.uniforms.cover = cover;
+    shader.fragmentShader = 'uniform float cover;\n' + shader.fragmentShader.replace('#include <color_fragment>',
+      '#include <color_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.88,.9,.93),cover*.55);');
+  };
+  add(street.geometry(), roadMaterial);
+  add(decks.geometry(), roadMaterial, true);
+
+  // bridge towers: two near the shores of each suspension crossing, where the deck leaves the land
+  const towers = new Soup();
+  for (const [name, [height, colour, style]] of Object.entries(TOWER)) {
+    const c = crossings.get(name);
+    if (!c || c.wet.length < 4) continue;
+    // the two wet samples farthest apart are the shore ends of the main span
+    let A = c.wet[0], B = c.wet[0], best = 0;
+    for (const p of c.wet) for (const o of [c.wet[0], c.wet[Math.floor(c.wet.length / 2)], c.wet.at(-1)!]) {
+      const d = p.distanceToSquared(o); if (d > best) { best = d; A = p; B = o; }
+    }
+    for (const o of c.wet) { const d = o.distanceToSquared(A); if (d > best) { best = d; B = o; } }
+    const dir = B.clone().sub(A).normalize(), side = new T.Vector2(-dir.y, dir.x);
+    const span = A.distanceTo(B), inset = Math.min(60, span * .08);
+    for (const [end, sign] of [[A, 1], [B, -1]] as [T.Vector2, number][]) {
+      const c0 = end.clone().addScaledVector(dir, inset * sign);
+      for (const s of [-1, 1]) {              // a leg either side of the deck, joined by an arch
+        const leg = c0.clone().addScaledVector(side, s * 13), hw = 4.5, hd = 6;
+        const ring = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([u, v]) => leg.clone().addScaledVector(dir, v).addScaledVector(side, u));
+        walls(towers, [ring], -2, height, col.setHex(colour), style, hash(Math.round(c0.x)));
+        flat(towers, [ring], height, col.setHex(colour), 10);
+      }
+      const ring = [[-17, -4], [17, -4], [17, 4], [-17, 4]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
+      walls(towers, [ring], height * .78, height * .9, col.setHex(colour), 4, 0);
+      flat(towers, [ring], height * .9, col.setHex(colour), 10);
+    }
+  }
+
+  // ---------------------------------------------------------------- buildings
+  const chunks = new Map<string, Soup>();
+  const chunkOf = (x: number, z: number) => {
+    const key = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`;
+    let s = chunks.get(key); if (!s) chunks.set(key, s = new Soup()); return s;
+  };
+  // building cells (4 m, inside the real footprint) so trees don't grow inside the Met or the boathouse, yet still line the sidewalks
+  const GX = 4, gx0 = w.bounds.minX - 3000, gz0 = w.bounds.minZ - 3000;
+  const GW = Math.ceil((w.bounds.maxX - w.bounds.minX + 6000) / GX), GH = Math.ceil((w.bounds.maxZ - w.bounds.minZ + 6000) / GX);
+  const built = new Uint8Array(GW * GH);
+  map.buildings.forEach(([style, base, top, colour, roofColour, packed, roof], k) => {
+    const rings = packed.map(r => unpack(r, q)).filter(r => r.length >= 3);
+    if (!rings.length || top - base < .5) return;
+    const seed = hash(k + 1), b = bbox(rings[0]);
+    const palette = WALL[style] ?? WALL[0];
+    col.setHex(palette[Math.floor(seed * palette.length)]);
+    if (colour >= 0) col.lerp(tmp.setHex(colour), .65);
+    col.offsetHSL(0, 0, (hash(k * 7 + 3) - .5) * .06);
+    const s = chunkOf((b[0] + b[1]) / 2, (b[2] + b[3]) / 2);
+    const [shape, rise, bearing] = roof || [0, 0, -1];
+    const eave = shape === 1 || shape === 2 ? top - rise : top;
+    const [slope, normal] = shape === 3 ? skillion(rings[0], top, rise, bearing) : [top, UP];
+    if (eave - base > .3) walls(s, rings, base, slope, col, style, seed);
+    // tall spires and crowns (One WTC's mast, the Empire State's) keep the facade's colour, a touch lighter; low roofs are tar or slate
+    if (roofColour >= 0) col.setHex(roofColour);
+    else if (shape && rise > 12) col.offsetHSL(0, -.05, .08);
+    else col.setHex(style === 1 ? 0x8c9096 : ROOF[Math.floor(hash(k * 13 + 5) * ROOF.length)]);
+    if (shape === 1 || shape === 2) crown(s, rings[0], Math.max(base, eave), top, shape, col);
+    else flat(s, rings, slope, col, 10, normal);
+    for (let i = Math.max(0, Math.floor((b[0] - gx0) / GX)); i <= Math.min(GW - 1, Math.floor((b[1] - gx0) / GX)); i++)
+      for (let j = Math.max(0, Math.floor((b[2] - gz0) / GX)); j <= Math.min(GH - 1, Math.floor((b[3] - gz0) / GX)); j++)
+        if (!built[j * GW + i] && inPolygon(gx0 + (i + .5) * GX, gz0 + (j + .5) * GX, rings)) built[j * GW + i] = 1;
+  });
+
+  // facade shader: window grid per style, lit rooms at night, snow on roofs
+  const buildingMaterial = new T.MeshLambertMaterial({ vertexColors: true, emissive: 0xffc27a });
+  buildingMaterial.onBeforeCompile = shader => {
+    shader.uniforms.cover = cover; shader.uniforms.lights = lights; shader.uniforms.clock = clock;
+    shader.vertexShader = 'attribute vec3 facade; varying vec3 vFacade; varying float vY;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFacade=facade; vY=position.y;');
+    shader.fragmentShader = `
+      uniform float cover, lights, clock;
+      varying vec3 vFacade; varying float vY;
+      float cityHash(vec3 p) { p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+      float glass=0.; float lit=0.;
+    ` + shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float style=floor(vFacade.y+.5);
+      if(style>9.5) {
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.96,1.),cover);
+      } else if(style<6.5) {
+        // floor height, bay width, window width and height (fractions of the bay and floor)
+        vec4 P = style<.5 ? vec4(3.1,2.4,.44,.56) : style<1.5 ? vec4(3.9,1.5,.9,.74) : style<2.5 ? vec4(3.6,2.3,.42,.6)
+               : style<3.5 ? vec4(3.4,3.2,.84,.46) : style<4.5 ? vec4(4.4,3.6,.62,.56) : style<5.5 ? vec4(3.2,2.1,.4,.58) : vec4(5.2,3.4,.36,.62);
+        vec2 cell=vec2(vFacade.x/P.y, vY/P.x);
+        vec2 f=fract(cell)-.5;
+        vec2 aa=max(fwidth(cell),vec2(1e-4));
+        float win=(1.-smoothstep(P.z*.5-aa.x,P.z*.5+aa.x,abs(f.x)))*(1.-smoothstep(P.w*.5-aa.y,P.w*.5+aa.y,abs(f.y)));
+        // a storefront band along the street on walk-ups, brownstones and towers
+        float shop=(style<.5 || (style>1.5 && style<3.5)) && vY<4.4 && vY>.6 ? 1. : 0.;
+        if(shop>.5) win=(1.-smoothstep(.42-aa.x,.42+aa.x,abs(f.x)))*.9;
+        // far away the grid is sub-pixel: fade to its average so towers don't shimmer
+        float detail=1.-smoothstep(.3,.75,max(aa.x,aa.y));
+        float share=P.z*P.w;
+        float pane=mix(share,win,detail);
+        vec3 glassDay=style>.5 && style<1.5 ? vec3(.36,.47,.55) : vec3(.17,.2,.24);
+        diffuseColor.rgb=mix(diffuseColor.rgb,glassDay,pane*(style>.5 && style<1.5 ? .7 : .82));
+        if(vY<.6) diffuseColor.rgb*=.8;
+        // whether this room is lit: a stable per-window coin against how late it is
+        float coin=cityHash(vec3(floor(cell),vFacade.z*917.));
+        float on=step(coin,lights*(shop>.5 ? 1.2 : style>.5 && style<1.5 ? .4 : .45));
+        // far away a whole floor reads as one band, brighter or dimmer floor by floor, so the skyline stays lit without a flat wash
+        float band=.5+cityHash(vec3(7.,floor(cell.y),vFacade.z*917.));
+        lit=mix(lights*.16*share*band,on*win,detail)*(shop>.5 ? 1.25 : 1.);
+        glass=pane;
+      }
+    `).replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      totalEmissiveRadiance*=lit*(.75+.5*fract(vFacade.z*13.7));
+      if(style>.5 && style<1.5) totalEmissiveRadiance*=vec3(.85,1.1,1.75);   // office glass: cool white fluorescent, homes stay amber
+    `);
+  };
+  for (const s of chunks.values()) add(s.geometry(), buildingMaterial, true);
+  add(towers.geometry(), buildingMaterial, true);
+
+  // ---------------------------------------------------------------- park trees
+  const trees: number[] = [];
+  const density: Record<string, number> = { wood: 1 / 55, park: 1 / 210, garden: 1 / 160, grass: 1 / 900 };
+  const waterBoxes = waters.map(r => bbox(r[0]));
+  const wet = (x: number, z: number) => waters.some((r, k) => { const b = waterBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, r); });
+  // pitches, playgrounds and paths stay open
+  const open = greens.filter(g => g.kind === 'pitch' || g.kind === 'play' || g.kind === 'track' || g.kind === 'sand');
+  const openBoxes = open.map(g => bbox(g.rings[0]));
+  const clear = (x: number, z: number) => open.some((g, k) => { const b = openBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, g.rings); });
+  greens.forEach((g, gi) => {
+    const rate = density[g.kind];
+    if (!rate) return;
+    const b = bbox(g.rings[0]), n = Math.round((b[1] - b[0]) * (b[3] - b[2]) * rate);
+    for (let k = 0; k < n && trees.length < 4 * 70000; k++) {
+      const x = b[0] + hash(gi * 7919 + k * 2) * (b[1] - b[0]), z = b[2] + hash(gi * 7919 + k * 2 + 1) * (b[3] - b[2]);
+      const ci = Math.floor((x - gx0) / GX), cj = Math.floor((z - gz0) / GX);
+      if (ci < 0 || cj < 0 || ci >= GW || cj >= GH || built[cj * GW + ci]) continue;
+      if (!inPolygon(x, z, g.rings) || wet(x, z) || clear(x, z)) continue;
+      trees.push(x, z, .75 + hash(k * 31 + gi) * .6, hash(k * 17 + gi * 3));
+    }
+  });
+  // street trees on local streets (London planes, honey locusts): one every ~12 m on each side
+  for (const r of roads) {
+    if (r.cls !== 1 || r.bridge) continue;
+    for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], L = a.distanceTo(b), dx = (b.x - a.x) / L, dz = (b.y - a.y) / L;
+      for (let s = 8; s < L - 8; s += 12) for (const side of [1, -1]) {
+        const h = hash(Math.round(a.x * 3 + s) * 31 + Math.round(a.y) + side);
+        if (h < .45) continue;
+        const off = r.width / 2 + 1.6, x = a.x + dx * s - dz * off * side, z = a.y + dz * s + dx * off * side;
+        const ci = Math.floor((x - gx0) / GX), cj = Math.floor((z - gz0) / GX);
+        if (ci < 0 || cj < 0 || ci >= GW || cj >= GH || built[cj * GW + ci]) continue;
+        trees.push(x, z, .55 + h * .3, h);
+      }
+    }
+  }
+  const crownGeometry = new T.IcosahedronGeometry(4.4, 1).scale(1, .85, 1).translate(0, 8.4, 0);
+  const trunkGeometry = new T.CylinderGeometry(.22, .36, 5.6, 5).translate(0, 2.8, 0);
+  const crownMaterial = new T.MeshLambertMaterial({ color: 0xffffff });
+  const trunkMaterial = new T.MeshLambertMaterial({ color: 0x5b4a3c });
+  // one instanced mesh per 900 m chunk, so a close-up only draws (and shadows) the trees in view
+  const groves = new Map<string, number[]>();
+  for (let i = 0; i < trees.length; i += 4) {
+    const key = `${Math.floor(trees[i] / CHUNK)},${Math.floor(trees[i + 1] / CHUNK)}`;
+    const g = groves.get(key); if (g) g.push(i); else groves.set(key, [i]);
+  }
+  const m = new T.Matrix4(), quat = new T.Quaternion(), pos = new T.Vector3(), scl = new T.Vector3();
+  for (const grove of groves.values()) {
+    const crowns = new T.InstancedMesh(crownGeometry, crownMaterial, grove.length);
+    const trunks = new T.InstancedMesh(trunkGeometry, trunkMaterial, grove.length);
+    grove.forEach((i, n) => {
+      const x = trees[i], z = trees[i + 1], s = trees[i + 2], h = trees[i + 3];
+      m.compose(pos.set(x, 0, z), quat.setFromAxisAngle(T.Object3D.DEFAULT_UP, h * 6.28), scl.setScalar(s));
+      crowns.setMatrixAt(n, m); trunks.setMatrixAt(n, m);
+      crowns.setColorAt(n, col.setHSL(.27 + h * .06, .38 + h * .12, .16 + h * .05));
+    });
+    for (const mesh of [crowns, trunks]) { mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh); }
+  }
+  const summer = new T.Color(1, 1, 1), fall = new T.Color(1.55, .98, .42), bare = new T.Color(.78, .66, .58);
+
+  // ---------------------------------------------------------------- picking sim places in their real footprints
+  const local = new T.Ray(), box = new T.Box3(), hit = new T.Vector3();
+  function pick(ray: T.Ray) {
+    let best: Place | undefined, distance = Infinity;
+    for (const p of w.places) {
+      if (p.vacantLot) continue;
+      const c = Math.cos(-p.rot), s = Math.sin(-p.rot);
+      const ox = ray.origin.x - p.x, oz = ray.origin.z - p.z, dx = ray.direction.x, dz = ray.direction.z;
+      local.origin.set(ox * c + oz * s, ray.origin.y, -ox * s + oz * c);
+      local.direction.set(dx * c + dz * s, ray.direction.y, -dx * s + dz * c);
+      const h = p.outdoor ? .3 : Math.max(4, p.floors * 3.4);
+      box.min.set(-p.w / 2, 0, -p.d / 2); box.max.set(p.w / 2, h, p.d / 2);
+      if (local.intersectBox(box, hit)) {
+        const d = local.origin.distanceTo(hit);
+        if (d < distance) { best = p; distance = d; }
+      }
+    }
+    return best && { place: best, distance };
+  }
+
+  return {
+    sync() { /* the real map is static; sim places sit in buildings that are already drawn */ },
+    residents() { /* room lights follow the time of day (see update) */ },
+    mood(_: boolean) { /* the mood lens needs per-place buildings; not drawn on real maps yet */ },
+    weather(_weather: Weather, dt: number) { clock.value = (clock.value + dt) % 1e4; },
+    update(depth: number, power: number, _near: boolean, t: number) {
+      cover.value = (1 - Math.exp(-depth / 3.8)) * .8;
+      // share of rooms lit: most in the evening, few after midnight, some before dawn
+      const h = minuteOfDay(t) / 60;
+      const share = h >= 17 ? .85 : h < 1 ? .6 : h < 5 ? .22 : h < 8 ? .55 : .5;
+      lights.value = power * share;
+      buildingMaterial.emissiveIntensity = 1.5;
+      roadMaterial.emissiveIntensity = power * .025;
+      const f = foliage(t);
+      season.value.setRGB(1, 1, 1).lerp(tmp.setRGB(.86, .84, .72), 1 - f.lawn);
+      crownMaterial.color.copy(summer).lerp(fall, f.autumn).lerp(bare, 1 - f.leaves);
+    },
+    pick,
+  };
+}

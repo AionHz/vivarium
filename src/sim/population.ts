@@ -33,7 +33,7 @@ export function makePerson(w: WorldState, rng: Rng, o: PersonOpts): Person {
     chronotype: Math.round(bed + gauss(rng) * 35 + (traits.C - 0.5) * -30),
     needs: { energy: range(rng, 0.25, 0.5), hunger: range(rng, 0.45, 0.7), social: range(rng, 0.5, 0.9), fun: range(rng, 0.5, 0.9), hygiene: range(rng, 0.5, 0.8) },
     stress: range(rng, 0.05, 0.3), mood: range(rng, 0, 0.35), fear: 0,
-    money: 0, hasCar: age >= 17 && chance(rng, 0.9),
+    money: 0, hasCar: age >= 17 && chance(rng, w.region === 'manhattan' ? 0.22 : 0.9), // Manhattan: roughly 1 household in 5 has a car (ACS, approx.)
     shirt: pick(rng, SHIRTS), skin: pick(rng, SKINS),
     // Stable shape for the per-minute hot loop, even after learning or joining an outing.
     lastExercise: undefined, exerciseTime: undefined, lastSearch: undefined, referredBy: undefined,
@@ -317,11 +317,11 @@ function seedAnimals(w: WorldState, rng: Rng) {
     // most US pet cats are kept indoors (AVMA: roughly a third go outside); flats' cats never do
     if (chance(rng, 0.28)) { const c = addAnimal(w, rng, 'cat', yard.x, yard.z, adult.id, pick(rng, CAT_NAMES)); c.indoor = flat || c.id % 3 !== 0; }
   }
-  const wd = w.woods;
-  for (let i = 0; i < 7; i++) addAnimal(w, rng, 'deer', wd.x + range(rng, -wd.w / 3, wd.w / 3), wd.z + range(rng, -wd.d / 3, wd.d / 4));
+  const wd = w.woods, rural = w.region !== 'manhattan';   // no deer, horses or cows in Manhattan's parks
+  if (rural) for (let i = 0; i < 7; i++) addAnimal(w, rng, 'deer', wd.x + range(rng, -wd.w / 3, wd.w / 3), wd.z + range(rng, -wd.d / 3, wd.d / 4));
   for (const park of venuesOf(w, 'park')) for (let i = 0; i < 4; i++) addAnimal(w, rng, 'squirrel', park.x + range(rng, -35, 35), park.z + range(rng, -35, 35));
   for (let i = 0; i < 16; i++) addAnimal(w, rng, 'bird', range(rng, w.bounds.minX + 200, w.bounds.maxX - 300), range(rng, w.bounds.minZ + 200, w.bounds.maxZ - 200));
   const f = w.fields;
-  for (let i = 0; i < 3; i++) addAnimal(w, rng, 'horse', f.x + range(rng, 20, 80), f.z + range(rng, 40, 120));
-  for (let i = 0; i < 7; i++) addAnimal(w, rng, 'cow', f.x + range(rng, -80, 0), f.z + range(rng, 40, 130));
+  if (rural) for (let i = 0; i < 3; i++) addAnimal(w, rng, 'horse', f.x + range(rng, 20, 80), f.z + range(rng, 40, 120));
+  if (rural) for (let i = 0; i < 7; i++) addAnimal(w, rng, 'cow', f.x + range(rng, -80, 0), f.z + range(rng, 40, 130));
 }

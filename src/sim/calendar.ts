@@ -108,12 +108,13 @@ export const isDark = (t: number) => sun(t).elev < -4;
 
 /** Midwest climate by season (normalHigh): ~1°C highs in late December; precipitation falls as snow when it's cold. */
 /** Seasonal normal high (°C): cosine fit to NWS Des Moines 1991–2020 normals (Dec 35.9°F, Jan ~31°F, Jul ~86°F). */
-export function normalHigh(day: number) {
+/** Other regions pass their own fit (WorldState.climate). */
+export function normalHigh(day: number, climate = { mean: 15, amp: 15.5 }) {
   const doy = dayOfYear(new Date(START_DATE.y, START_DATE.m, START_DATE.d + day));
-  return 15 - 15.5 * Math.cos((2 * Math.PI * (doy - 15)) / 365);
+  return climate.mean - climate.amp * Math.cos((2 * Math.PI * (doy - 15)) / 365);
 }
-export function planWeather(rng: Rng, day: number) {
-  const hiC = normalHigh(day) + gauss(rng) * 3.5;
+export function planWeather(rng: Rng, day: number, climate?: { mean: number; amp: number }) {
+  const hiC = normalHigh(day, climate) + gauss(rng) * 3.5;
   const loC = hiC - range(rng, 5, 10);
   const cloud = Math.min(1, Math.max(0, 0.55 + gauss(rng) * 0.3));
   let snowFrom = -1, snowTo = -1, intensity = 0;
@@ -125,7 +126,7 @@ export function planWeather(rng: Rng, day: number) {
 
 export function updateWeather(w: WorldState) {
   const day = dayIndex(w.t);
-  while (w.weatherPlan.length <= day + 1) w.weatherPlan.push(planWeather(w.weatherRng, w.weatherPlan.length));
+  while (w.weatherPlan.length <= day + 1) w.weatherPlan.push(planWeather(w.weatherRng, w.weatherPlan.length, w.climate));
   const p = w.weatherPlan[day];
   const m = minuteOfDay(w.t);
   // diurnal temperature: min ~7am, max ~3pm

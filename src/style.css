@@ -243,3 +243,10 @@ header button:first-of-type{margin-left:auto}
 .tooltip{display:flex;align-items:center;gap:6px;pointer-events:none;padding:6px 10px;border-radius:8px;font-size:12px;max-width:240px;overflow-wrap:anywhere}
 .tooltip span{display:block;color:#d7e3ee}
 .tooltip>.icon{color:var(--mint)}
+#brand select.region{display:block;appearance:none;background:none;border:0;padding:0 14px 0 0;margin:0;color:var(--muted);font:500 11px/1.3 inherit;cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
+  background-position:right 5px top 55%,right 1px top 55%;background-size:4px 4px;background-repeat:no-repeat}
+#brand select.region option{background:#16233a;color:#e6edf5}
+.loading{left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 18px;color:#dce5ef;font-size:13px}
+.attribution{position:absolute;right:8px;bottom:4px;font-size:10px;color:#ffffffb0;text-shadow:0 1px 2px #000a;pointer-events:auto}
+.attribution a{color:inherit}
