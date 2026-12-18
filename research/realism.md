@@ -163,6 +163,8 @@ The scenario script reports paired differences across seeds with two-sided Stude
 - Ground by season: lawns green up in April and go dormant after November frosts. Fields follow the Iowa corn calendar (planted late April–May, dry down from late August, harvest in October; USDA NASS *Usual Planting and Harvesting Dates*). **Programmed:** the exact ramp days and colours.
 - Low-slope commercial roofs are drawn as grey membrane (most US flat roofs are TPO, EPDM or modified bitumen, usually light grey or white). Businesses and apartment blocks sit on paved lots with painted stalls where the forecourt is deep enough.
 - After dark, ground colours fade towards grey-blue (night vision relies on rods, which can't see colour).
+- Weather you can see: trees bend and sway with the simulated wind (hard in storms). Part-cloudy days drop drifting cloud shadows on the ground (none when clear or fully overcast). Roads darken while wet and dry over about 3 sim hours. The river runs downstream and roughens with wind. **Programmed:** sway size, shadow pattern, drying time.
+- Chimney smoke shows heating: an occupied home vents when it's below 13 °C (55 °F) outside, more the colder it gets. US heating-degree-days use a 65 °F base, but furnaces in practice switch on somewhat below that, so 55 °F is **programmed**. Factory stacks steam while anyone is working there.
 
 
 ```ts

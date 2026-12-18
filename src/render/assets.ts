@@ -65,7 +65,7 @@ class Batch {
   finish() { return mergeGeometries(this.parts); }
 }
 
-/** Group origin = footprint centre at ground. userData: { roofs: THREE.Mesh[], windowMaterial: THREE.MeshStandardMaterial } */
+/** Group origin = footprint centre at ground. userData: { roofs: THREE.Mesh[], windowMaterial: THREE.MeshStandardMaterial, vents: [x,y,z][] (chimney and stack tops) } */
 export function buildBuilding(spec: BuildingSpec): THREE.Group {
   const { width:w, depth:d, seed, kind:k } = spec;
   const barn = k==='farm' && !!(seed&1);
@@ -107,6 +107,7 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
     box(baseColor,0,h/2,mid,w,h,depth);
     box(iron,0,.17,mid,w+.1,.34,depth+.1);
   }
+  const vents:Point[]=[];
   const pitched = home || barn || k==='church' || civic;
   function gable(x:number,y:number,z:number,width:number,length:number,rise:number,color:number) {
     const shape = new THREE.Shape();
@@ -129,6 +130,7 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
     for(const s of signs) {
       const x=s*w*.29;
       solid.drum(0xa65741,x,h+3,-b*.6,.55,.83,7);
+      vents.push([x,h+6.6,-b*.6]);
       for(const y of [5,6]) solid.drum(cream,x,h+y,-b*.6,.64,.66,.4);
       solid.drum(iron,x,h+6.55,-b*.6,.64,.64,.16);
     }
@@ -179,6 +181,7 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
     const cx=-a*.62;
     box(0xa35948,cx,h+rise*.4,-b*.42,1.06,rise*1.25+.7,.93);
     box(cream,cx,h+rise*1.025+.35,-b*.42,1.23,.22,1.1);
+    vents.push([cx,h+rise*1.025+.5,-b*.42]);
     const pw=seed&1 ? w*.47 : 2.6;
     box(timber,entry,.15,b+.78,pw,.3,1.7);
     for(const s of signs) box(cream,entry+s*(pw/2-.15),1.43,b+1.41,.16,2.8,.16);
@@ -337,7 +340,7 @@ export function buildBuilding(spec: BuildingSpec): THREE.Group {
   walls.castShadow=roofMesh.castShadow=true;
   walls.receiveShadow=roofMesh.receiveShadow=windows.receiveShadow=true;
   g.add(walls,roofMesh,windows);
-  g.userData={roofs:[roofMesh],windowMaterial};
+  g.userData={roofs:[roofMesh],windowMaterial,vents};
   return g;
 }
 

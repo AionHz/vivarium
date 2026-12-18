@@ -53,14 +53,14 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   const moon=new T.Color(0x9bb9ff), warm=new T.Color(0xffa86b), ambient=new T.Color(0xd9ebff), groundDay=new T.Color(0xaf9e8c);
   const direction=new T.Vector3();
   let lastTime=-1, lastShadow=-1, places=w.places.length, builds=w.counters.builds, sites=w.counters.sites, near=false;
-  let shadowExtent=0, lights=0, dark=0;
+  let shadowExtent=0, lights=0, dark=0, daylight=1;
   function illuminate() {
     const s=sun(w.t), day=T.MathUtils.smoothstep(s.elev,-9,14);
     const dusk=Math.exp(-Math.pow((s.elev-1.5)/7,2)), cloud=w.weather.cloud;
     const darkness=1-T.MathUtils.smoothstep(s.elev,-5,4.5);
     crowd.headlights(darkness);
     vehicles.headlights(darkness);
-    lights=w.outage ? 0 : darkness; dark=darkness;
+    lights=w.outage ? 0 : darkness; dark=darkness; daylight=day;
     sky.setHex(0x29364f).lerp(blue,day).lerp(peach,dusk*.48);
     haze.color.copy(sky);
     key.color.copy(moon).lerp(noon,day).lerp(warm,dusk*.82);
@@ -261,6 +261,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
         offset.set(T.MathUtils.clamp(target.x,minX,maxX)-target.x,0,T.MathUtils.clamp(target.z,minZ,maxZ)-target.z);
         target.add(offset); input.position.add(offset);
       }
+      landscape.weather(w.weather,dt,w.t,daylight,camera.zoom*renderer.getPixelRatio());
       weather(w.weather,dt,focusPoint,Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
       renderer.render(scene,camera);
     },

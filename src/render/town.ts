@@ -4,9 +4,10 @@ import { ROAD_HALF } from '../sim/town.ts';
 import { siteFootprint, siteStage } from '../sim/growth.ts';
 import { foliage } from '../sim/calendar.ts';
 import { makeRng, rand } from '../sim/rng.ts';
-import type { Place, WorldState } from '../sim/types.ts';
+import type { Place, Weather, WorldState } from '../sim/types.ts';
 import { buildBuilding, buildingEntrance, buildingFacing, carGeometry, paint, propGeometry, treeGeometry } from './assets.ts';
 import { carColor, contactShadows, Crowd, moodColor } from './actors.ts';
+import { smoke } from './smoke.ts';
 
 const snow = new T.Color(0xf2f7fc);
 const vertex = new T.MeshLambertMaterial({ vertexColors: true });
@@ -50,6 +51,26 @@ class Stamps {
   }
 }
 
+// Trees bend downwind with height and sway in gusts; each tree's phase comes from where it stands.
+function sway(material:T.MeshLambertMaterial) {
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.swayClock=sky.clock; shader.uniforms.sway=sky.sway;
+    shader.vertexShader='uniform float swayClock,sway;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec2 root=instanceMatrix[3].xz;
+        vec3 downwind=transpose(mat3(instanceMatrix))*vec3(.93,0.,.37);
+        downwind.y=0.; downwind=normalize(downwind);
+      #else
+        vec2 root=vec2(0.); vec3 downwind=vec3(.93,0.,.37);
+      #endif
+      float lift=max(transformed.y,0.)/7.;
+      float gust=.55+.3*sin(swayClock*(1.1+sway)+root.x*.031+root.y*.017)+.15*sin(swayClock*2.9+root.x*.21-root.y*.13);
+      transformed+=downwind*sway*lift*lift*gust;
+    `);
+  };
+  return material;
+}
 const worldSurface=`
   #include <begin_vertex>
   vec4 surfacePosition=vec4(transformed,1.);
@@ -58,13 +79,26 @@ const worldSurface=`
   #endif
   surface=(modelMatrix*surfacePosition).xz;
 `;
-function grain(material:T.MeshLambertMaterial, strength:number) {
+// Live weather for the ground and trees, advanced every frame by town().weather(). Clock is real seconds.
+const sky={clock:{value:0}, sway:{value:.2}, drift:{value:new T.Vector2()}, patchy:{value:0}, wetness:{value:0}};
+// Ground materials share cloud shadows (patchy when the sky is part cloudy, in daylight) drifting downwind.
+// Paved ones also darken while wet and dry out over a few sim hours after the rain stops.
+function grain(material:T.MeshLambertMaterial, strength:number, paved=false) {
   material.onBeforeCompile=shader=>{
     shader.uniforms.grainStrength={value:strength};
+    shader.uniforms.cloudDrift=sky.drift; shader.uniforms.patchy=sky.patchy;
+    shader.uniforms.wetness=paved ? sky.wetness : {value:0};
     shader.vertexShader='varying vec2 surface;\n'+shader.vertexShader.replace('#include <begin_vertex>',worldSurface);
     shader.fragmentShader=`
       varying vec2 surface;
-      uniform float grainStrength;
+      uniform float grainStrength,patchy,wetness;
+      uniform vec2 cloudDrift;
+      float lump(vec2 p) {
+        vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+        float a=fract(sin(dot(i,vec2(127.1,311.7)))*43758.5), b=fract(sin(dot(i+vec2(1,0),vec2(127.1,311.7)))*43758.5);
+        float c=fract(sin(dot(i+vec2(0,1),vec2(127.1,311.7)))*43758.5), d=fract(sin(dot(i+vec2(1,1),vec2(127.1,311.7)))*43758.5);
+        return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+      }
       float speck(vec2 p) {
         vec3 q=fract(vec3(p.xyx)*.1031);
         q+=dot(q,q.yzx+33.33);
@@ -76,6 +110,12 @@ function grain(material:T.MeshLambertMaterial, strength:number) {
       float detail=(speck(floor(surface*4.))-.5)*(1.-smoothstep(.07,.25,footprint));
       float drift=sin(surface.x*.47+surface.y*.24)*sin(surface.x*.28-surface.y*.59);
       diffuseColor.rgb*=1.+grainStrength*(detail+drift*.19*(1.-smoothstep(.35,1.4,footprint)));
+      if(patchy>.001) {
+        vec2 q=(surface-cloudDrift)/240.;
+        float n=lump(q)*.65+lump(q*2.3+7.)*.35;
+        diffuseColor.rgb*=1.-patchy*smoothstep(.48,.62,n);
+      }
+      diffuseColor.rgb*=1.-wetness*.3;
     `);
   };
   return material;
@@ -86,13 +126,14 @@ const flow={value:0};
 function riverMaterial() {
   const material=new T.MeshStandardMaterial({roughness:.24,metalness:.12});
   material.onBeforeCompile=shader=>{
-    shader.uniforms.flow=flow;
+    shader.uniforms.flow=flow; shader.uniforms.sway=sky.sway;
     shader.vertexShader='varying vec2 surface;\n'+shader.vertexShader.replace('#include <begin_vertex>',worldSurface);
-    shader.fragmentShader='varying vec2 surface;\nuniform float flow;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`
+    shader.fragmentShader='varying vec2 surface;\nuniform float flow,sway;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`
       #include <normal_fragment_maps>
       float y=surface.y-flow*1.6;
       vec2 ripples=vec2(sin(y*.49+sin(surface.x*.11+flow*.3)),sin(y*1.03+surface.x*.35))+.45*vec2(sin(surface.x*.8+y*.23-flow*.9),sin(y*2.1-flow*1.7));
-      normal=normalize(normal+vec3(ripples*.052,0.));
+      // calm water lies nearly flat; wind roughens it
+      normal=normalize(normal+vec3(ripples*(.022+.05*min(1.,sway)),0.));
     `).replace('#include <opaque_fragment>',`
       vec3 viewDirection=isOrthographic ? vec3(0.,0.,1.) : normalize(vViewPosition);
       float reflection=pow(1.-max(0.,dot(normal,viewDirection)),3.);
@@ -261,10 +302,11 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   for (let i=0; i<w.nodes.length-1; i++) {
     const n = w.nodes[i]; prop('hydrant', n.x+7.6,n.z+7.6);
   }
-  const distantPine=new T.MeshLambertMaterial(), distantBare=new T.MeshLambertMaterial({color:0x817668});
+  const distantPine=sway(new T.MeshLambertMaterial()), distantBare=sway(new T.MeshLambertMaterial({color:0x817668}));
+  const treeVertex=sway(new T.MeshLambertMaterial({vertexColors:true}));
   const detailed:T.InstancedMesh[]=[], simplified:T.InstancedMesh[]=[], canopies:T.InstancedMesh[]=[];
   // Summer canopy over the bare deciduous frame; season sets its colour and whether it shows (see update).
-  const leaves=new T.MeshLambertMaterial({color:0x5d7f3e,flatShading:true});
+  const leaves=sway(new T.MeshLambertMaterial({color:0x5d7f3e,flatShading:true}));
   const canopy=mergeGeometries([
     new T.IcosahedronGeometry(2.5,0).scale(1,.78,1).translate(0,5.7,0),
     new T.IcosahedronGeometry(1.7,0).translate(1.2,6.9,-.4),
@@ -278,7 +320,7 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   for (const [kind, stamps] of props) {
     if (kind==='pine' || kind==='bare') {
       const trees=kind==='pine' ? pineTree : treeGeometry(kind);
-      for (const tile of stamps.tiles()) detailed.push(tile.bake(scene,trees,vertex,true));
+      for (const tile of stamps.tiles()) detailed.push(tile.bake(scene,trees,treeVertex,true));
       if (kind==='bare') for (const tile of stamps.tiles()) shade(tile.bake(scene,canopy,leaves,true));
       const pine=kind==='pine';
       const crown=pine ? new T.ConeGeometry(2.25,7.7,6).translate(0,4,0) : new T.ConeGeometry(1.45,6,4).translate(0,3.3,0);
@@ -294,8 +336,8 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   banks.bake(scene,horizontal(),new T.MeshLambertMaterial());
   const river3=water.bake(scene,horizontal(),riverMaterial());
   river3.onBeforeRender=()=>{ flow.value=performance.now()/1000%1e4; };
-  paths.bake(scene, horizontal(), grain(new T.MeshLambertMaterial({color:0xc6c3b8}),.18));
-  roads.bake(scene, horizontal(), grain(new T.MeshLambertMaterial(),.20));
+  paths.bake(scene, horizontal(), grain(new T.MeshLambertMaterial({color:0xc6c3b8}),.18,true));
+  roads.bake(scene, horizontal(), grain(new T.MeshLambertMaterial(),.20,true));
   furrows.bake(scene,horizontal(),field);
   const light = new T.MeshBasicMaterial({color:0xffefd3});
   const bulbs = lamps.bake(scene,new T.BoxGeometry(),light);
@@ -433,6 +475,7 @@ export function town(scene:T.Scene, w: WorldState) {
   // Share templates for recurring residential styles. Bake static geometry by district
   // so zoomed-in views can cull most of the city without one draw call per house.
   const kit=new Map<string,T.Group>();
+  const plumes=smoke(scene);
   const initialParks=new Set(w.places.filter(p=>!p.vacantLot && p.kind==='park').map(p=>p.id));
   function sync() {
     const height=2**Math.ceil(Math.log2(Math.max(1,w.places.length/mapWidth)));
@@ -496,8 +539,13 @@ export function town(scene:T.Scene, w: WorldState) {
         else if (group.userData.roofs.includes(part)) parts[2].push(paint(g,flatRoof(p)));
         else parts[0].push(g);
       }
+      for (const [x,y,z] of group.userData.vents as number[][]) {
+        const v=new T.Vector3(x*p.w/width,y,z*p.d/depth).applyAxisAngle(T.Object3D.DEFAULT_UP,buildingFacing(p));
+        plumes.vents.push({x:p.x+v.x,y:v.y,z:p.z+v.z,place:p.id,plant:p.kind==='factory'});
+      }
     }
     drawSites();
+    plumes.rebuild();
     for (const parts of cells.values()) {
       for (const [i,material] of [walls,windows,roofs].entries()) {
         if (!parts[i].length) continue;
@@ -572,6 +620,10 @@ export function town(scene:T.Scene, w: WorldState) {
       data[index+2]=indoors[p.id]>0 ? 255 : 0;
     }
     structureState.value.needsUpdate=true;
+    // Homes run the heat when someone is in and it's cold out (more smoke the colder); plants vent while staffed.
+    const cold=T.MathUtils.clamp((13-w.weather.tempC)/18,0,1);
+    plumes.update(v=>v.plant ? (awake[v.place] ? .45+.55*Math.min(1,Math.sqrt(awake[v.place]/20)) : 0) :
+      indoors[v.place] && cold>0 ? .25+.75*cold : 0);
     const changed=parking.some(p=>parkedOwners.get(p.id)!==drivewayOwners[p.id]);
     if (changed) parkCars();
   }
@@ -588,10 +640,24 @@ export function town(scene:T.Scene, w: WorldState) {
     parked.flush();
     parkedContact.flush();
   }
+  let lastWeatherT=-1;
   return {
     sync,
     residents,
     mood(enabled:boolean) { moodLens.value=enabled; },
+    weather(weather:Weather, dt:number, t:number, day:number, pixels:number) {
+      sky.clock.value=(sky.clock.value+dt)%1e4;
+      plumes.frame(dt,weather.wind,pixels,.3+.7*day);
+      // calm air barely stirs the crowns; a storm bends them about a metre at the top
+      sky.sway.value+=(weather.wind*weather.wind*1.25-sky.sway.value)*Math.min(1,dt*.8);
+      sky.drift.value.x+=dt*(6+weather.wind*28); sky.drift.value.y+=dt*(2+weather.wind*10);
+      const target=4*weather.cloud*(1-weather.cloud)*.26*day;
+      sky.patchy.value+=(target-sky.patchy.value)*Math.min(1,dt*.5);
+      // wet roads: soak in about 20 sim minutes of rain, dry over about 3 hours
+      const step=lastWeatherT<0 ? 1e9 : Math.max(0,t-lastWeatherT); lastWeatherT=t;
+      const wet=Math.min(1,weather.rain*3), rate=wet>sky.wetness.value ? 20 : 180;
+      sky.wetness.value+=(wet-sky.wetness.value)*(1-Math.exp(-step/rate));
+    },
     update(depth:number, power:number,near:boolean,t:number,dark=0) {
       const cover = 1 - Math.exp(-depth / 3.8);
       terrain(cover, power,near,t,dark);
