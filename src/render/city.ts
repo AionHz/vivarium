@@ -3,6 +3,7 @@ import { foliage, minuteOfDay } from '../sim/calendar.ts';
 import type { Place, Weather, WorldState } from '../sim/types.ts';
 import { waterTowerGeometry } from './assets.ts';
 import type { StreetInput, Way } from './streets.ts';
+import type { TransitInput } from './transit.ts';
 
 // Real-map regions (Manhattan first). Draws what scripts/map/manhattan.py extracted from OpenStreetMap:
 // the shoreline, parks, water, every street at its mapped width, and every building footprint extruded to its
@@ -20,6 +21,9 @@ export interface CityMap {
   buildings: [number, number, number, number, number, number[][], (0 | [number, number, number])?][];
   labels: [string, number, number, string][];
   names: string[];
+  /** kind (0 subway, 1 rail), flags (1 bridge/viaduct, 2 cutting/embankment, layer << 2), name, points: open-air track only */
+  rails?: [number, number, number, number[]][];
+  entrances?: [number, number][];
 }
 
 type Ring = T.Vector2[];
@@ -96,8 +100,10 @@ function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, sty
       let nx = dz / L, nz = -dx / L;
       if (ccw !== (k === 0)) { nx = -nx; nz = -nz; }
       const u0 = Math.round(u / 1.3) * 1.3;   // start each wall on a whole bay so windows don't straddle corners
-      const a0 = s.vert(a.x, y0, a.y, nx, 0, nz, col, u0, style, seed), b0 = s.vert(b.x, y0, b.y, nx, 0, nz, col, u0 + L, style, seed);
-      const b1 = s.vert(b.x, at(y1, b), b.y, nx, 0, nz, col, u0 + L, style, seed), a1 = s.vert(a.x, at(y1, a), a.y, nx, 0, nz, col, u0, style, seed);
+      // the shader gets the wall's top too (whole metres + the seed's fraction) to draw cornices
+      const f2 = Math.max(0, Math.floor(Math.min(at(y1, a), at(y1, b)))) + Math.min(seed, .999);
+      const a0 = s.vert(a.x, y0, a.y, nx, 0, nz, col, u0, style, f2), b0 = s.vert(b.x, y0, b.y, nx, 0, nz, col, u0 + L, style, f2);
+      const b1 = s.vert(b.x, at(y1, b), b.y, nx, 0, nz, col, u0 + L, style, f2), a1 = s.vert(a.x, at(y1, a), a.y, nx, 0, nz, col, u0, style, f2);
       // the triangle a0,b0,b1 faces (-dz,dx); flip it when outward is the other way
       if (-dz * nx + dx * nz > 0) s.i.push(a0, b0, b1, a0, b1, a1); else s.i.push(a0, b1, b0, a0, a1, b1);
       u += L;
@@ -224,7 +230,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // ---------------------------------------------------------------- streets and bridges
   const landBoxes = land.map(r => bbox(r[0]));
   const onLand = (x: number, z: number) => land.some((rings, k) => { const b = landBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, rings); });
-  const roads = map.roads.map(([cls, width, flags, name, pts]) => ({ cls, width, bridge: (flags & 1) > 0, layer: (flags >> 1) & 7, oneway: (flags & 16) > 0, name: map.names[name], pts: unpack(pts, q) }));
+  const roads = map.roads.map(([cls, width, flags, name, pts]) => ({ cls, width, bridge: (flags & 1) > 0, layer: (flags >> 1) & 7, oneway: (flags & 16) > 0, lanes: (flags >> 5) & 15, name: map.names[name], pts: unpack(pts, q) }));
   // Each named water crossing rises to its real deck height over the water and ramps down over its approaches.
   const crossings = new Map<string, { wet: T.Vector2[]; deck: number }>();
   for (const r of roads) {
@@ -299,11 +305,99 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const roadMaterial = new T.MeshLambertMaterial({ vertexColors: true, emissive: 0xffb15e, emissiveIntensity: 0 });
   roadMaterial.onBeforeCompile = shader => {
     shader.uniforms.cover = cover;
-    shader.fragmentShader = 'uniform float cover;\n' + shader.fragmentShader.replace('#include <color_fragment>',
-      '#include <color_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.88,.9,.93),cover*.55);');
+    shader.vertexShader = 'varying vec2 vRoad;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad=(modelMatrix*vec4(transformed,1.)).xz;');
+    // worn asphalt: broad patches of older, paler paving, darker fresh repairs (utility cuts), and fine aggregate grain
+    shader.fragmentShader = `uniform float cover; varying vec2 vRoad;
+      float rh(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float rn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+        return mix(mix(rh(i),rh(i+vec2(1,0)),f.x),mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x),f.y); }
+    ` + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      float fw=fwidth(vRoad.x);
+      float wear=rn(vRoad*.045)*.6+rn(vRoad*.13)*.4;
+      float repair=smoothstep(.74,.76,rn(vRoad*.06+31.))*(1.-smoothstep(1.5,4.,fw));
+      float grain=(rn(vRoad*2.3)-.5)*(1.-smoothstep(.15,.6,fw));
+      diffuseColor.rgb*=.9+.16*wear+.08*grain;
+      diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*.72,repair*.8);
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.88,.9,.93),cover*.55);`);
   };
   add(street.geometry(), roadMaterial);
   add(decks.geometry(), roadMaterial, true);
+
+  // ---------------------------------------------------------------- road markings (NYC DOT standard)
+  // two-way streets: double yellow centre line; lane lines: 10 ft white dashes with 30 ft gaps; high-visibility
+  // "ladder" crosswalks and stop bars at every junction; a pale concrete curb along each edge
+  const paint = new Soup();
+  const jkey = (p: T.Vector2) => `${Math.round(p.x)},${Math.round(p.y)}`;
+  const degree = new Map<string, number>(), jwidth = new Map<string, number>();
+  for (const r of roads) if (r.cls >= 1 && r.cls <= 4 && !r.bridge) r.pts.forEach((p, i) => {
+    const k = jkey(p), n = (i > 0 ? 1 : 0) + (i < r.pts.length - 1 ? 1 : 0);
+    degree.set(k, (degree.get(k) ?? 0) + n); jwidth.set(k, Math.max(jwidth.get(k) ?? 0, r.width / 2));
+  });
+  const WHITE = new T.Color(0xe9e7df), YELLOW = new T.Color(0xe0b53a), CURB = new T.Color(0xb3afa6);
+  for (const r of roads) {
+    if (r.cls < 1 || r.cls > 3 || r.bridge || r.width < 6) continue;
+    const pts = r.pts, cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+    const total = cum.at(-1)!, half = r.width / 2, y = ROAD_Y[r.cls] + .02;
+    if (total < 8) continue;
+    /** a painted strip from s0 to s1 along the road, centred `off` metres right of travel, `hw` half wide */
+    const strip = (s0: number, s1: number, off: number, hw: number, c: T.Color) => {
+      for (let i = 1; i < pts.length; i++) {
+        const a0 = Math.max(s0, cum[i - 1]), a1 = Math.min(s1, cum[i]);
+        if (a1 - a0 < .05) continue;
+        const a = pts[i - 1], b = pts[i], L = cum[i] - cum[i - 1], dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, rx = -dz, rz = dx;
+        const P = (sa: number, u: number) => [a.x + dx * (sa - cum[i - 1]) + rx * (off + u), a.y + dz * (sa - cum[i - 1]) + rz * (off + u)];
+        const q = [P(a0, -hw), P(a0, hw), P(a1, hw), P(a1, -hw)];
+        const v = q.map(([x, z]) => paint.vert(x, y, z, 0, 1, 0, c));
+        const ay = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0]);
+        if (ay < 0) paint.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else paint.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
+      }
+    };
+    // junctions along this road, and the stretches kept clear of lane paint around them
+    const js: [number, number][] = [];
+    pts.forEach((p, i) => { const k = jkey(p); if ((degree.get(k) ?? 0) >= 3) js.push([cum[i], jwidth.get(k)!]); });
+    const clear: [number, number][] = js.map(([sj, jw]) => [sj - jw - 6, sj + jw + 6]);
+    if (cum.length && (degree.get(jkey(pts[0])) ?? 0) < 3) clear.push([-1, 2]);
+    /** paint [s0,s1] minus the clear zones, as dashes (dash, gap) or solid */
+    const run = (off: number, hw: number, c: T.Color, dash = 0, gap = 0) => {
+      const step = dash ? dash + gap : 0;
+      for (let s0 = 0; s0 < total; s0 += step || total) {
+        const s1 = dash ? s0 + dash : total;
+        let segs: [number, number][] = [[s0, Math.min(s1, total)]];
+        for (const [c0, c1] of clear) segs = segs.flatMap(([a, b]) => b <= c0 || a >= c1 ? [[a, b]] : [[a, c0], [c1, b]].filter(([x0, x1]) => x1 - x0 > .3) as [number, number][]);
+        for (const [a, b] of segs) strip(a, b, off, hw, c);
+      }
+    };
+    const lanes = r.lanes || Math.max(1, Math.round((r.width - 2) / 3.4)), lw = (r.width - 1) / lanes;
+    if (r.oneway) {
+      for (let k = 1; k < lanes; k++) run(-half + .5 + k * lw, .06, WHITE, 3, 9);
+    } else {
+      run(-.16, .06, YELLOW); run(.16, .06, YELLOW);
+      const side = Math.max(1, Math.floor(lanes / 2)), sw = (half - .5) / side;
+      for (let k = 1; k < side; k++) for (const sg of [-1, 1]) run(sg * k * sw, .06, WHITE, 3, 9);
+    }
+    if (r.cls === 3) for (const sg of [-1, 1]) run(sg * (half - .6), .07, WHITE);
+    for (const sg of [-1, 1]) run(sg * (half - .12), .14, CURB);
+    // ladder crosswalks across the whole roadway, and a stop bar for the lanes coming in
+    for (const [sj, jw] of js) for (const sg of [-1, 1]) {
+      const near = sj + sg * (jw + 1), far = sj + sg * (jw + 4.2);
+      if (Math.min(near, far) < 0 || Math.max(near, far) > total) continue;
+      for (let u = -half + .7; u <= half - .5; u += 1.2) strip(Math.min(near, far), Math.max(near, far), u, .3, WHITE);
+      const bar = sj + sg * (jw + 5);
+      if (sg < 0) strip(bar - .25, bar + .25, r.oneway ? 0 : half / 2, r.oneway ? half - .3 : half / 2 - .3, WHITE);
+      else if (!r.oneway) strip(bar - .25, bar + .25, -half / 2, half / 2 - .3, WHITE);
+    }
+  }
+  const paintMaterial = new T.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  paintMaterial.onBeforeCompile = shader => {
+    shader.uniforms.cover = cover;
+    // thin paint shimmers once it is under a pixel wide: fade it out as the view pulls back; snow hides it
+    // (the camera is orthographic, so measure metres per pixel rather than distance)
+    shader.vertexShader = 'varying vec2 vPaint;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvPaint=(modelMatrix*vec4(transformed,1.)).xz;');
+    shader.fragmentShader = 'uniform float cover; varying vec2 vPaint;\n' + shader.fragmentShader.replace('#include <color_fragment>',
+      '#include <color_fragment>\nfloat mpp=length(fwidth(vPaint));\ndiffuseColor.a*=(1.-smoothstep(.35,.9,mpp))*(1.-cover);');
+  };
+  add(paint.geometry(), paintMaterial, false, 1);
   // the same streets as lanes for traffic and sidewalks, following each bridge deck's height
   const ways: Way[] = roads.map(r => {
     let length = 0;
@@ -320,6 +414,45 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     });
     return { cls: r.cls, width: r.width, oneway: r.oneway, name: r.name, pts };
   });
+
+  // ---------------------------------------------------------------- trains: track heights and street bearings
+  const SEG = 40, segGrid = new Map<string, [T.Vector3, T.Vector3, number][]>();
+  ways.forEach(wy => { for (let i = 1; i < wy.pts.length; i++) {
+    const a = wy.pts[i - 1], b = wy.pts[i];
+    const k = `${Math.floor((a.x + b.x) / 2 / SEG)},${Math.floor((a.z + b.z) / 2 / SEG)}`;
+    const l = segGrid.get(k), e: [T.Vector3, T.Vector3, number] = [a, b, wy.cls]; if (l) l.push(e); else segGrid.set(k, [e]);
+  } });
+  /** nearest street segment within ~60 m: its closest point and bearing */
+  const nearestWay = (x: number, z: number, test: (cls: number, y: number) => boolean) => {
+    let best = Infinity, out: [T.Vector3, number] | undefined;
+    const ci = Math.floor(x / SEG), cj = Math.floor(z / SEG), p = new T.Vector3();
+    for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const [a, b, cls] of segGrid.get(`${i},${j}`) ?? []) {
+      const dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / L2));
+      p.copy(a).lerp(b, t);
+      if (!test(cls, p.y)) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < best) { best = d; out = [p.clone(), Math.atan2(dx, dz)]; }
+    }
+    return out;
+  };
+  const transitInput: TransitInput = {
+    tracks: (map.rails ?? []).map(([kind, flags, name, packed]) => {
+      const bridge = (flags & 1) > 0, layer = flags >> 2;
+      return { kind, name: map.names[name], pts: unpack(packed, q).map(p => {
+        // on a river bridge the tracks run beside the roadway at its deck height; elsewhere an el stands ~5 m per level
+        const deck = bridge ? nearestWay(p.x, p.y, (_, y) => y > 6) : undefined;
+        const y = deck && Math.hypot(deck[0].x - p.x, deck[0].z - p.y) < 40 ? deck[0].y : layer > 0 || bridge ? 4 + 5 * Math.max(1, layer) : .25;
+        return new T.Vector3(p.x, y, p.y);
+      }) };
+    }),
+    entrances: map.entrances ?? [],
+    onLand,
+    street: (x, z) => {
+      const n = nearestWay(x, z, cls => cls >= 1 && cls <= 3);
+      return n && n[1];
+    },
+  };
 
   // bridge towers: two near the shores of each suspension crossing, where the deck leaves the land
   const towers = new Soup();
@@ -467,10 +600,11 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       uniform float cover, lights, clock, day;
       varying vec3 vFacade; varying float vY;
       float cityHash(vec3 p) { p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
-      float glass=0.; float lit=0.;
+      float glass=0.; float lit=0.; float fseed=0.;
     ` + shader.fragmentShader.replace('#include <color_fragment>', `
       #include <color_fragment>
       float style=floor(vFacade.y+.5);
+      fseed=fract(vFacade.z); float wallTop=floor(vFacade.z);
       if(style>9.5) {
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.96,1.),cover);
       } else if(style<6.5) {
@@ -484,6 +618,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         // a storefront band along the street on walk-ups, brownstones and towers
         float shop=(style<.5 || (style>1.5 && style<3.5)) && vY<4.4 && vY>.6 ? 1. : 0.;
         if(shop>.5) win=(1.-smoothstep(.42-aa.x,.42+aa.x,abs(f.x)))*.9;
+        // pre-war masonry (walk-ups, limestone, brownstones, civic): a projecting cornice with its shadow line under it,
+        // a belt course over the shopfronts, and stone lintels over the windows
+        float prewar=(style<.5 || (style>1.5 && style<2.5) || style>4.5) ? 1. : 0.;
+        float ay=max(fwidth(vY),1e-3), dTop=wallTop-vY;
+        float corn=prewar*step(6.,wallTop)*(1.-smoothstep(.8-ay,.8+ay,dTop));
+        float shade=prewar*step(6.,wallTop)*smoothstep(.8-ay,.8+ay,dTop)*(1.-smoothstep(1.2-ay,1.2+ay,dTop));
+        float belt=prewar*(1.-step(4.5,style))*smoothstep(4.4-ay,4.4+ay,vY)*(1.-smoothstep(4.85-ay,4.85+ay,vY));
+        float lintel=prewar*(shop>.5 ? 0. : 1.)*(1.-smoothstep(P.z*.5+.05-aa.x,P.z*.5+.05+aa.x,abs(f.x)))
+          *smoothstep(P.w*.5-aa.y,P.w*.5+aa.y,f.y)*(1.-smoothstep(P.w*.5+.07-aa.y,P.w*.5+.07+aa.y,f.y));
+        win*=(1.-corn)*(1.-shade)*(1.-belt);
         // far away the grid is sub-pixel: fade to its average so towers don't shimmer
         float detail=1.-smoothstep(.3,.75,max(aa.x,aa.y));
         float share=P.z*P.w;
@@ -491,22 +635,24 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         vec3 glassDay=style>.5 && style<1.5 ? vec3(.36,.47,.55) : vec3(.17,.2,.24);
         diffuseColor.rgb=mix(diffuseColor.rgb,glassDay,pane*(style>.5 && style<1.5 ? .7 : .82));
         if(vY<.6) diffuseColor.rgb*=.8;
+        float near=1.-smoothstep(.25,.6,ay);
+        diffuseColor.rgb*=1.+(.16*corn+.12*belt+.14*lintel*detail)*near-.38*shade*near;
         // whether this room is lit: a stable per-window coin against how late it is
-        float coin=cityHash(vec3(floor(cell),vFacade.z*917.));
+        float coin=cityHash(vec3(floor(cell),fseed*917.));
         float on=step(coin,lights*(shop>.5 ? 1.2 : style>.5 && style<1.5 ? .4 : .45));
         // far away a whole floor reads as one band, brighter or dimmer floor by floor, so the skyline stays lit without a flat wash
-        float band=.5+cityHash(vec3(7.,floor(cell.y),vFacade.z*917.));
+        float band=.5+cityHash(vec3(7.,floor(cell.y),fseed*917.));
         lit=mix(lights*.16*share*band,on*win,detail)*(shop>.5 ? 1.25 : 1.);
         glass=pane;
       }
     `).replace('#include <emissivemap_fragment>', `
       #include <emissivemap_fragment>
-      totalEmissiveRadiance*=lit*(.75+.5*fract(vFacade.z*13.7));
+      totalEmissiveRadiance*=lit*(.75+.5*fract(fseed*13.7));
       if(style>.5 && style<1.5) totalEmissiveRadiance*=vec3(.85,1.1,1.75);   // office glass: cool white fluorescent, homes stay amber
       // glass reflects the sky: more at grazing angles (Fresnel), brighter higher up where it sees open sky instead of the street
       if(glass>0. && day>0.) {
         float fr=pow(1.-abs(normalize(normal).z),2.);
-        vec3 seen=mix(vec3(.26,.31,.36),vec3(.66,.77,.88),smoothstep(0.,240.,vY+60.*fract(vFacade.z*7.1)));
+        vec3 seen=mix(vec3(.26,.31,.36),vec3(.66,.77,.88),smoothstep(0.,240.,vY+60.*fract(fseed*7.1)));
         totalEmissiveRadiance+=glass*day*seen*(.1+.45*fr)*(style>.5 && style<1.5 ? 1. : .45);
       }
     `);
@@ -658,6 +804,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
 
   return {
     streets,
+    transit: transitInput,
     sync() { /* the real map is static; sim places sit in buildings that are already drawn */ },
     residents() { /* room lights follow the time of day (see update) */ },
     mood(_: boolean) { /* the mood lens needs per-place buildings; not drawn on real maps yet */ },

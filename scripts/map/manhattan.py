@@ -178,7 +178,7 @@ def obb(r):
     return best[1:]
 
 # ---------------------------------------------------------------- read OSM
-buildings, parts, roads, green, water, pois, labels = [], [], [], [], [], [], []
+buildings, parts, roads, green, water, pois, labels, rails, entrances = [], [], [], [], [], [], [], [], []
 GREEN = {('leisure', 'park'): 'park', ('leisure', 'garden'): 'garden', ('leisure', 'playground'): 'play', ('leisure', 'pitch'): 'pitch',
          ('leisure', 'dog_park'): 'park', ('leisure', 'golf_course'): 'park', ('leisure', 'nature_reserve'): 'wood', ('landuse', 'grass'): 'grass',
          ('landuse', 'recreation_ground'): 'park', ('landuse', 'cemetery'): 'grass', ('natural', 'wood'): 'wood', ('landuse', 'forest'): 'wood',
@@ -220,6 +220,7 @@ for line in open(os.path.join(RAW, 'mh.geojsonseq')):
         k = poi_kind(p)
         if k: pois.append([k, p.get('name'), round(x, 1), round(z, 1)])
         if p.get('place') in ('neighbourhood', 'suburb', 'quarter') and p.get('name'): labels.append([p['name'], round(x), round(z), p['place']])
+        if p.get('railway') == 'subway_entrance': entrances.append([round(x, 1), round(z, 1)])
         continue
     if 'building' in p or 'building:part' in p:
         if gt not in ('Polygon', 'MultiPolygon'): continue
@@ -238,6 +239,17 @@ for line in open(os.path.join(RAW, 'mh.geojsonseq')):
             rec = {'rings': [r for r in rings if len(r) >= 3], 'base': base, 'top': top, 'c': (cx, cz), 'p': p, 'boro': b,
                    'area': abs(ring_area(rings[0]))}
             (parts if 'building:part' in p and 'building' not in p else buildings).append(rec)
+        continue
+    # subway and commuter rail where they run in the open: elevated, on bridges, in open cuts (tunnels can't be seen)
+    if p.get('railway') in ('subway', 'rail') and gt == 'LineString' and p.get('tunnel') is None and p.get('service') is None:
+        lv = max(int(num(p.get('layer')) or 0), int(num((p.get('level') or '0').split(';')[0]) or 0))
+        if lv < 0 or (p.get('level') or '').startswith('-'): continue
+        pts = [proj(c) for c in g['coordinates']]
+        mx, mz = pts[len(pts) // 2]
+        if not (X0 < mx < X1 and Z0 < mz < Z1) or (boro_at(mx, mz) != 1 and from_manhattan(mx, mz) > 1500 and p.get('bridge') is None): continue
+        rails.append({'kind': 0 if p['railway'] == 'subway' else 1, 'bridge': p.get('bridge') is not None and p.get('bridge') != 'no',
+                      'cut': p.get('cutting') == 'yes' or p.get('embankment') == 'yes', 'layer': lv,
+                      'name': p.get('name') or '', 'pts': pts})
         continue
     if 'highway' in p and gt == 'LineString':
         hw = p['highway']
@@ -323,7 +335,17 @@ for r in roads:
         q = (round(x / Q) * Q, round(z / Q) * Q)
         if not pts or q != pts[-1]: pts.append(q)
     if len(pts) < 2: continue
-    city['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (16 if r['oneway'] else 0), nix(r['name']), pack(pts)])
+    city['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (16 if r['oneway'] else 0) | (min(15, int(r['lanes'] or 0)) << 5), nix(r['name']), pack(pts)])
+# rails: [kind 0 subway | 1 rail, flags (1 bridge/viaduct, 2 cutting/embankment, layer << 2), name, points]
+city['rails'] = []
+for r in rails:
+    pts = []
+    for x, z in r['pts']:
+        q = (round(x / Q) * Q, round(z / Q) * Q)
+        if not pts or q != pts[-1]: pts.append(q)
+    if len(pts) >= 2: city['rails'].append([r['kind'], (1 if r['bridge'] else 0) | (2 if r['cut'] else 0) | (max(0, min(7, r['layer'])) << 2), nix(r['name']), pack(pts)])
+city['entrances'] = entrances
+print(f"rails {len(city['rails'])} entrances {len(entrances)}", file=sys.stderr)
 city['names'] = names
 for b in solids:
     p = b['p']; h = b['top']

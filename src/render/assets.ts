@@ -686,3 +686,36 @@ export function paint(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometr
   for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3)); return g;
 }
+
+/** A New York subway car (R142/R160-style stainless steel, ~18 m) or, with `rail`, a Metro-North M8 coach (~26 m).
+ *  Faces +Z, origin at the rail head. The window band is a lens: it glows with the cabin lights at night. */
+export function trainCarGeometry(rail=false):THREE.BufferGeometry {
+  const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
+  const L=rail ? 25.9 : 18.3, W=rail ? 3.2 : 3.05, H=rail ? 4.1 : 3.7;
+  p.box(0xb9bec4,0,.55+H/2,0,W,H,L-.3);                       // stainless body
+  p.box(0x2c3138,0,.4,0,W-.5,.5,L-3);                         // underframe
+  p.box(0xe9ecef,0,H+.6,0,W-.6,.2,L-1.2);                    // roof
+  p.box(0xfff2d4,0,.55+H*.62,0,W+.04,H*.28,L-2.4);            // window band (lit cabin)
+  lenses.add(p.parts.at(-1)!);
+  p.box(rail ? 0x1d4f91 : 0x6e7378,0,.55+H*.33,0,W+.05,.22,L-.6);   // M8 blue stripe; subway: grey belt line
+  for(const side of signs) for(const z of [-L/2+3,L/2-3]) p.box(0x1d2125,side*(W/2-.4),.35,z,.4,.6,2.4);   // trucks
+  for(const z of [-L/3,0,L/3]) for(const side of signs) p.box(0x7a8087,side*(W/2+.03),.55+H*.42,z,.04,H*.75,1.3);   // doors
+  return litVehicle(p,lenses);
+}
+
+/** A subway stair entrance: a dark green iron railing around the stairwell with the two green globe lamps
+ *  ("this entrance is open all the time"). Faces +Z (the stairs go down toward -Z), origin at the top step. */
+export function subwayEntranceGeometry():THREE.BufferGeometry {
+  const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
+  const rail=0x2b4433;
+  for(const side of signs) {
+    p.box(rail,side*.95,.55,-2.1,.08,1.1,4.6);                 // side railings
+    p.box(rail,side*.95,1.08,-2.1,.12,.06,4.6);
+    p.rod(rail,[side*1.05,0,.1],[side*1.05,2.6,.1],.07,.07,6);   // lamp posts
+    p.add(new THREE.SphereGeometry(.24,10,6),0x47d16a,side*1.05,2.78,.1);
+    lenses.add(p.parts.at(-1)!);
+  }
+  p.box(rail,0,.55,-4.4,1.98,1.1,.08);                          // back railing
+  p.box(0x2a2a2c,0,.03,-2.1,1.8,.06,4.4);                       // the stairwell's dark mouth
+  return litVehicle(p,lenses);
+}
