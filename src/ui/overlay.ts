@@ -40,7 +40,7 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     </div></div>
     <button class="glass" id="following" data-action="stop-follow" aria-keyshortcuts="Escape" hidden>
       ${svg('follow')}<span></span>${svg('close')}</button>
-    <div class="glass" id="navigation">${button('plus','plus','Zoom in')}${button('minus','minus','Zoom out')}${button('fit','fit','City overview')}</div>
+    <div class="glass" id="navigation">${button('plus','plus','Zoom in')}${button('minus','minus','Zoom out')}${button('walk','walk','Walk around (first person)')}${button('fit','fit','City overview')}</div>
     <section class="glass" id="inspector" hidden></section>
     ${panel('feed','feed')}${panel('pulse','activity',split)}`);
   const find=<E extends HTMLElement=HTMLElement>(selector:string)=>root.querySelector<E>(selector)!;
@@ -174,7 +174,8 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
       }
       case 'follow': toggleFollow(); break;
       case 'stop-follow': toggleFollow(false); break;
-      case 'fit': select(null); view.overview(); break;
+      case 'fit': view.walk(false); select(null); view.overview(); break;
+      case 'walk': view.walk(!view.walking); break;
       case 'plus': view.zoom(1.55); break;
       case 'minus': view.zoom(1/1.55); break;
       case 'feed': case 'pulse': {
@@ -190,7 +191,8 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
   const directions=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','a','d','w','s'];
   window.addEventListener('keydown',e=>{
     if (e.key==='Escape') {
-      if (state.follow) toggleFollow(false);
+      if (view.walking) view.walk(false);
+      else if (state.follow) toggleFollow(false);
       else if (key.open) key.open=false;
       else select(null);
       return;
@@ -198,6 +200,7 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     const target=e.target instanceof HTMLElement ? e.target : null;
     if (target?.closest('input, select, textarea, [contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return;
     const k=e.key.length===1 ? e.key.toLowerCase() : e.key;
+    if (k==='Shift') held.add(k);
     if (directions.includes(k)) {
       e.preventDefault();
       held.add(k);
@@ -209,10 +212,11 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
   window.addEventListener('keyup',e=>held.delete(e.key.length===1 ? e.key.toLowerCase() : e.key));
   window.addEventListener('blur',()=>held.clear());
   function moveCamera(dt:number) {
-    if (!held.size) return;
+    if (!held.size) { if (view.walking) view.steer(0,0,false); return; }
     const x=Number(held.has('ArrowRight') || held.has('d'))-Number(held.has('ArrowLeft') || held.has('a'));
     const z=Number(held.has('ArrowDown') || held.has('s'))-Number(held.has('ArrowUp') || held.has('w'));
-    if (x || z) view.pan(x*dt*475,z*dt*475);
+    if (view.walking) view.steer(x,z,held.has('Shift'));
+    else if (x || z) view.pan(x*dt*475,z*dt*475);
   }
   let lastFeed:unknown, lastSample:unknown, lastRuns=-1, lastTopic=-1, lastCount=-1, lastTime=-1, lastClock='', next=0;
   function refresh(now:number,time=w.t) {

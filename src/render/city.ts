@@ -1009,6 +1009,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // dropped when it moves away: streets, parks, water, every building extruded to its mapped height, shop signs.
   type Tile = { q: number; roads: [number, number, number, number, number[]][]; buildings: CityMap['buildings']; green: [string, number[][]][]; water: [number, number[][]][]; shops: number[][] };
   const TILE = 2000, phoneLike = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches, MAXT = phoneLike ? 6 : 14;
+  const tileCells = new Map<string, { ox: number; oz: number; cells: Uint8Array }>();
   const tileSet = new Set<string>(), loaded = new Map<string, T.Group>(), pending = new Set<string>(), queue: [string, Tile][] = [];
   fetch(import.meta.env.BASE_URL + 'maps/nyc/index.json').then(r => r.json()).then((ix: { tiles: [number, number, number][] }) => {
     for (const [i, j] of ix.tiles) tileSet.add(`${i},${j}`);
@@ -1017,6 +1018,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     // 4 m building cells over the tile (plus a margin), so street and park trees stay out of buildings
     const ox = ti * TILE - 100, oz = tj * TILE - 100, CW = (TILE + 200) / 4, cells = new Uint8Array(CW * CW);
     const cellAt = (x: number, z: number) => { const i = Math.floor((x - ox) / 4), j = Math.floor((z - oz) / 4); return i < 0 || j < 0 || i >= CW || j >= CW ? -1 : j * CW + i; };
+    tileCells.set(`${ti},${tj}`, { ox, oz, cells });
     const g = new T.Group(), tq = d.q, st = new Soup(), gr = new Soup(), wa = new Soup(), bs = new Soup();
     for (const [cls, width, , , packed] of d.roads) {
       const pts = unpack(packed, tq), half = width / 2, y = ROAD_Y[cls] ?? .1;
@@ -1097,6 +1099,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   };
   const drop = (key: string) => {
     const g = loaded.get(key); if (!g) return;
+    tileCells.delete(key);
     scene.remove(g); loaded.delete(key);
     g.traverse(o => { if (o instanceof T.Mesh && o.geometry !== signGeometry && o.geometry !== crownGeometry && o.geometry !== trunkGeometry) o.geometry.dispose(); if (o instanceof T.InstancedMesh) o.dispose(); });
   };
@@ -1120,6 +1123,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     }
     const next = queue.shift();
     if (next && keep.has(next[0]) && !loaded.has(next[0])) { const [ti, tj] = next[0].split(',').map(Number), g = buildTile(next[1], ti, tj); loaded.set(next[0], g); scene.add(g); }
+  };
+  /** Whether a walker at (x, z) would be inside a building or in the water (first-person walking). */
+  const solid = (x: number, z: number) => {
+    if (!onLand(x, z)) return true;
+    const i = Math.floor((x - gx0) / GX), j = Math.floor((z - gz0) / GX);
+    if (i >= 0 && j >= 0 && i < GW && j < GH && built[j * GW + i]) return true;
+    const t = tileCells.get(`${Math.floor(x / TILE)},${Math.floor(z / TILE)}`);
+    if (!t) return false;
+    const ci = Math.floor((x - t.ox) / 4), cj = Math.floor((z - t.oz) / 4), CW = (TILE + 200) / 4;
+    return ci >= 0 && cj >= 0 && ci < CW && cj < CW && t.cells[cj * CW + ci] === 1;
   };
   // the whole city's land, for the camera's limits (New Jersey, traced last, is left out)
   const extent = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
@@ -1147,5 +1160,6 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     pick,
     view,
     extent,
+    solid,
   };
 }

@@ -191,6 +191,13 @@ header button:first-of-type{margin-left:auto}
 .rule{margin-left:auto;padding:0 6px;border:1px solid #ffd17d88;color:#ffd17d;border-radius:999px;font-size:10px;line-height:16px;cursor:help}
 .collapsed .cohort{display:none}
 .plot b small{display:block;font-size:9px;line-height:1;color:inherit;opacity:.7}
+/* walk mode: a short how-to and, on touch screens, a thumb stick */
+.walk-hint{top:var(--edge);left:50%;transform:translateX(-50%);z-index:3;display:flex;align-items:center;gap:10px;padding:6px 6px 6px 14px;border-radius:12px;font-size:12px;max-width:calc(100% - 2 * var(--edge));white-space:nowrap}
+.walk-hint span{color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.walk-hint button{padding:5px 12px;border-radius:8px;background:#ffffff14}
+.walk-stick{position:absolute;left:calc(var(--edge) + 6px);bottom:calc(var(--edge) + 70px);width:112px;height:112px;border-radius:50%;background:#121e2e99;border:1px solid #e9f3ff30;backdrop-filter:blur(10px);touch-action:none;z-index:3}
+.walk-stick span{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px;border-radius:50%;background:#e9f3ffcc;pointer-events:none}
+.walking canvas{cursor:grab}
 @media(max-width:1080px){
   :root{--edge:12px}
   #brand .mark{display:none}
@@ -238,6 +245,9 @@ header button:first-of-type{margin-left:auto}
   #app:has(.dock:not(.collapsed)) #navigation{left:var(--edge);bottom:68px;display:grid;transform:none}
   #app:has(#feed:not(.collapsed)) #navigation{right:var(--edge);left:auto}
   #navigation button{height:42px;width:42px}
+  .walk-hint{top:auto;bottom:calc(var(--edge) + 62px)}
+  .walk-hint span{display:none}
+  .walk-stick{bottom:calc(var(--edge) + 116px)}
 }
 @media(max-width:375px){#weather svg{display:none}.pace button{padding:0 3px}}
 .tooltip{display:flex;align-items:center;gap:6px;pointer-events:none;padding:6px 10px;border-radius:8px;font-size:12px;max-width:240px;overflow-wrap:anywhere}

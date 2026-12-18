@@ -77,18 +77,102 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     direction.set(Math.sin(s.az),Math.max(.24,Math.tan(s.elev*Math.PI/180)),Math.cos(s.az)).multiplyScalar(span*1.05);
   }
   function shadow() {
-    const half=Math.min(span*.89,Math.max(32,Math.hypot(width,height)/camera.zoom*.66/Math.cos(orbit.y)));
-    const moved=Math.abs(focusPoint.x-key.target.position.x)+Math.abs(focusPoint.z-key.target.position.z);
+    const at=walk.on ? eye.position : focusPoint;
+    const half=walk.on ? 140 : Math.min(span*.89,Math.max(32,Math.hypot(width,height)/camera.zoom*.66/Math.cos(orbit.y)));
+    const moved=Math.abs(at.x-key.target.position.x)+Math.abs(at.z-key.target.position.z);
     if (lastShadow>=0 && w.t-lastShadow<8 && moved<shadowExtent*.14 && Math.abs(half-shadowExtent)<shadowExtent*.12) return;
     shadowExtent=half;
-    key.target.position.copy(focusPoint);
-    key.position.copy(focusPoint).add(direction);
+    key.target.position.set(at.x,0,at.z);
+    key.position.copy(key.target.position).add(direction);
     const frustum=key.shadow.camera;
     Object.assign(frustum,{left:-half,right:half,top:half,bottom:-half});
     frustum.updateProjectionMatrix();
     key.shadow.normalBias=T.MathUtils.clamp(half/1050,.035,.24);
     renderer.shadowMap.needsUpdate=true;
     lastShadow=w.t;
+  }
+  // ---- walk mode: a first-person view at eye height; look and wander, nothing to win (WASD/arrows or the
+  // on-screen stick to move, Shift to hurry, drag to look). Buildings and water stop you; the sim keeps running.
+  const eye=new T.PerspectiveCamera(70,1,.25,3000);
+  eye.rotation.order='YXZ';
+  const walk={on:false,x:0,z:0,yaw:0,pitch:0,mx:0,mz:0,run:false,fogNear:0,fogFar:0,zoom:1};
+  const solid=(x:number,z:number)=>real ? real.solid(x,z) : x<minX || x>maxX || z<minZ || z>maxZ;
+  const stick=document.createElement('div');
+  stick.className='walk-stick'; stick.hidden=true; stick.innerHTML='<span></span>';
+  stick.setAttribute('aria-label','Move: drag the stick');
+  const hint=document.createElement('div');
+  hint.className='glass walk-hint'; hint.hidden=true;
+  root.append(stick,hint);
+  let stickId=-1, stickX=0, stickY=0, lookId=-1, lookX=0, lookY=0;
+  stick.addEventListener('pointerdown',e=>{ e.stopPropagation(); stickId=e.pointerId; stick.setPointerCapture(e.pointerId); const b=stick.getBoundingClientRect(); stickX=b.left+b.width/2; stickY=b.top+b.height/2; });
+  stick.addEventListener('pointermove',e=>{
+    if (e.pointerId!==stickId) return;
+    const dx=e.clientX-stickX, dy=e.clientY-stickY, L=Math.hypot(dx,dy), k=Math.min(1,L/48)/(L||1);
+    walk.mx=dx*k; walk.mz=dy*k; walk.run=L>60;
+    stick.querySelector('span')!.style.transform=`translate(${walk.mx*30}px,${walk.mz*30}px)`;
+  });
+  const release=(e:PointerEvent)=>{ if (e.pointerId!==stickId) return; stickId=-1; walk.mx=walk.mz=0; walk.run=false; stick.querySelector('span')!.style.transform=''; };
+  stick.addEventListener('pointerup',release); stick.addEventListener('pointercancel',release);
+  /** The nearest spot to (x, z) that isn't inside a building or in the water, searched outward in rings. */
+  function freeSpot(x:number,z:number) {
+    for (let r=0;r<=400;r+=3) for (let k=0,n=Math.max(1,Math.round(r*1.2));k<n;k++) {
+      const a=k/n*Math.PI*2, px=x+Math.cos(a)*r, pz=z+Math.sin(a)*r;
+      if (!solid(px,pz) && !solid(px+1.2,pz) && !solid(px-1.2,pz) && !solid(px,pz+1.2) && !solid(px,pz-1.2)) return [px,pz];
+    }
+    return [x,z];
+  }
+  function setWalk(on:boolean) {
+    if (on===walk.on) return;
+    walk.on=on; controls.enabled=!on; hideTip();
+    const touch=matchMedia('(pointer: coarse)').matches;
+    stick.hidden=!on || !touch; hint.hidden=!on;
+    root.classList.toggle('walking',on);
+    document.querySelector('[data-action="walk"]')?.setAttribute('aria-pressed',String(on));
+    if (on) {
+      // start on the nearest street, at the kerb, looking along it
+      let bd=Infinity, sx=focusPoint.x, sz=focusPoint.z, yaw=orbit.z;
+      for (const r of w.roads) {
+        const A=w.nodes[r.a], B=w.nodes[r.b], dx=B.x-A.x, dz=B.z-A.z, L2=dx*dx+dz*dz||1;
+        const t=T.MathUtils.clamp(((focusPoint.x-A.x)*dx+(focusPoint.z-A.z)*dz)/L2,0,1), px=A.x+dx*t, pz=A.z+dz*t;
+        const d=Math.hypot(px-focusPoint.x,pz-focusPoint.z);
+        if (d<bd) {
+          // walk out from the middle of the street to the building line, then step back onto the sidewalk
+          const L=Math.sqrt(L2), nx=-dz/L, nz=dx/L;
+          let o=4; while (o<30 && !solid(px+nx*o,pz+nz*o)) o+=.5;
+          o=o<30 ? Math.max(4,o-2) : 7;
+          bd=d; sx=px+nx*o; sz=pz+nz*o; yaw=Math.atan2(-dx,-dz);
+        }
+      }
+      [walk.x,walk.z]=freeSpot(bd<300 ? sx : focusPoint.x,bd<300 ? sz : focusPoint.z);
+      if (bd>=300) {                            // no simulated street here (outer boroughs): face the longest clear view
+        let far=-1;
+        for (let k=0;k<24;k++) {
+          const a=k/24*Math.PI*2, fx=-Math.sin(a), fz=-Math.cos(a);
+          let o=2; while (o<160 && !solid(walk.x+fx*o,walk.z+fz*o)) o+=2;
+          if (o>far) { far=o; yaw=a; }
+        }
+      }
+      walk.yaw=yaw; walk.pitch=-.03;
+      walk.zoom=input.zoom; walk.fogNear=haze.near; walk.fogFar=haze.far; haze.near=260; haze.far=1500;
+      hint.innerHTML=touch ? '<strong>Walking</strong><span>Left stick to move · drag to look · tap people to meet them</span><button data-action="walk-exit">Exit</button>'
+        : '<strong>Walking</strong><span>WASD or arrows to move · Shift to hurry · drag to look · Esc to exit</span><button data-action="walk-exit">Exit</button>';
+    } else {
+      haze.near=walk.fogNear; haze.far=walk.fogFar;
+      center({x:walk.x,z:walk.z}); input.zoom=walk.zoom; input.updateProjectionMatrix();
+    }
+    lastShadow=-1;
+  }
+  hint.addEventListener('click',e=>{ if ((e.target as Element).closest('[data-action="walk-exit"]')) setWalk(false); });
+  /** Moves the walker; walls stop each axis on its own so you slide along a facade instead of sticking to it. */
+  function stroll(dt:number) {
+    const speed=walk.run ? 7 : 2.4, s=Math.sin(walk.yaw), c=Math.cos(walk.yaw);
+    const dx=(walk.mx*c+walk.mz*s)*speed*dt, dz=(-walk.mx*s+walk.mz*c)*speed*dt;
+    const R=.45, blocked=(x:number,z:number)=>solid(x+Math.sign(dx)*R,z) || solid(x,z+Math.sign(dz)*R);
+    if (dx && !blocked(walk.x+dx,walk.z)) walk.x+=dx;
+    if (dz && !blocked(walk.x,walk.z+dz)) walk.z+=dz;
+    eye.position.set(walk.x,1.62,walk.z);
+    eye.rotation.set(walk.pitch,walk.yaw,0);
+    eye.updateMatrixWorld();
   }
   const offset=new T.Vector3(), ray=new T.Raycaster(), pointer=new T.Vector2();
   let width=0,height=0,fit=1,portrait=false;
@@ -117,6 +201,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     camera.zoom=Math.exp(orbit.x);
     camera.updateProjectionMatrix();
     input.updateProjectionMatrix();
+    eye.aspect=width/height; eye.updateProjectionMatrix();
     frameSelection();
     if (portrait!==wasPortrait && Math.abs(original-1)<.01) overview(true);
     lastShadow=-1;
@@ -156,12 +241,12 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   type TruckHit={kind:'truck'; name:string; detail:string};
   function hit(x:number,y:number,touch=false):Selection|TruckHit {
     pointer.set(x/width*2-1,1-y/height*2);
-    ray.setFromCamera(pointer,camera);
+    ray.setFromCamera(pointer,walk.on ? eye : camera);
     const hit=landscape.pick(ray.ray);
     const occlusion=hit && !hit.place.outdoor ? hit.distance : Infinity;
     const truck=vehicles.pick(ray.ray,occlusion);
     if (truck) return {kind:'truck',...truck};
-    const id=crowd.pick(camera,pointer.x,pointer.y,ray.ray,occlusion,touch ? 16 : 11);
+    const id=crowd.pick(walk.on ? eye : camera,pointer.x,pointer.y,ray.ray,occlusion,touch ? 16 : 11);
     if (id!==-1) return {kind:'person',id};
     return hit ? {kind:'place',id:hit.place.id} : null;
   }
@@ -179,6 +264,11 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   canvas.addEventListener('pointerleave',hideTip);
   canvas.addEventListener('wheel',hideTip,{passive:true});
   canvas.addEventListener('pointermove',e=>{
+    if (walk.on && e.pointerId===lookId) {
+      const k=(e.pointerType==='touch' ? 2.4 : 1.7)/height;
+      walk.yaw+=(e.clientX-lookX)*k*1.4; walk.pitch=T.MathUtils.clamp(walk.pitch+(e.clientY-lookY)*k*1.4,-1.2,1.2);
+      lookX=e.clientX; lookY=e.clientY;
+    }
     hideTip();
     if (e.buttons && Math.hypot(startX-e.clientX,startY-e.clientY)>5) state.follow=false;
     if (e.buttons || e.pointerType!=='mouse') return;
@@ -203,10 +293,14 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   });
   canvas.addEventListener('pointerdown',e=>{
     hideTip();
+    if (walk.on && lookId<0) { lookId=e.pointerId; lookX=e.clientX; lookY=e.clientY; }
     if (!e.isPrimary) { multi=true; return; }
     startX=e.clientX; startY=e.clientY; multi=false;
   });
+  const endLook=(e:PointerEvent)=>{ if (e.pointerId===lookId) lookId=-1; };
+  canvas.addEventListener('pointercancel',endLook);
   canvas.addEventListener('pointerup',e=>{
+    endLook(e);
     if (multi || e.button!==0 || Math.hypot(startX-e.clientX,startY-e.clientY)>5) return;
     const s=hit(e.clientX,e.clientY,e.pointerType==='touch');
     if (s?.kind==='truck') showTruck(s,e.clientX,e.clientY);
@@ -219,6 +313,10 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   return {
     state, sync, frameSelection, beforeStep:crowd.beforeStep,
     overview,
+    get walking() { return walk.on; },
+    walk:setWalk,
+    /** keyboard movement: x right, z back, each −1…1 */
+    steer(x:number,z:number,run:boolean) { if (stickId<0) { walk.mx=x; walk.mz=z; walk.run=run; } },
     zoom(factor:number) {
       input.zoom=T.MathUtils.clamp(input.zoom*factor,controls.minZoom,controls.maxZoom);
       input.updateProjectionMatrix();
@@ -244,9 +342,10 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       if (places!==w.places.length || builds!==w.counters.builds || sites!==w.counters.sites) sync();
       controls.update();
       const now=performance.now();
-      updateCamera(Math.min(.075,(now-lastFrame)/1000));
+      const frame=Math.min(.075,(now-lastFrame)/1000);
+      if (!walk.on) updateCamera(frame);
       lastFrame=now;
-      const detailed=camera.zoom>(near ? .90 : 1.02);
+      const detailed=walk.on || camera.zoom>(near ? .90 : 1.02);
       const stepped=lastTime!==w.t, lodChanged=near!==detailed;
       near=detailed;
       if (stepped) {
@@ -257,13 +356,16 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       if (stepped || lodChanged) landscape.update(w.weather.snowDepth,lights,near,w.t,dark);
       if (lodChanged) lastShadow=-1;
       landscape.mood(state.mode==='mood');
+      if (walk.on) stroll(frame);
       shadow();
-      const radius=40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
-      crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow,focusPoint,radius);
+      const around=walk.on ? eye.position : focusPoint;
+      const radius=walk.on ? 480 : 40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
+      crowd.draw(alpha,walk.on ? .02 : 1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow && !walk.on,around,radius);
       vehicles.draw(alpha);
-      life?.draw(alpha,dt,focusPoint,radius); trains?.draw(dt,focusPoint,radius);
-      real?.view(focusPoint.x,focusPoint.z,radius);
-      if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
+      life?.draw(alpha,dt,around,radius); trains?.draw(dt,around,walk.on ? 1500 : radius);
+      real?.view(around.x,around.z,walk.on ? 1500 : radius);
+      if (walk.on) { /* the walker moves the view, not the map camera */ }
+      else if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {
         const target=controls.target;
         const B=real?.extent ?? w.bounds;   // real maps: pan anywhere in the city, not just the simulated borough
@@ -273,8 +375,8 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       landscape.weather(w.weather,dt,w.t,daylight,camera.zoom*renderer.getPixelRatio());
       const burst=show(dt,camera.zoom*renderer.getPixelRatio());
       hemi.intensity=hemiBase+burst*.5*dark;
-      weather(w.weather,dt,focusPoint,Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
-      renderer.render(scene,camera);
+      weather(w.weather,dt,around,walk.on ? 90 : Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
+      renderer.render(scene,walk.on ? eye : camera);
     },
   };
 }
