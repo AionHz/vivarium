@@ -2,11 +2,13 @@
 """Builds the Manhattan region from real map data (stdlib only).
 
 Inputs (downloaded, not in git; see scripts/map/README.md):
-  raw/mh.geojsonseq   OpenStreetMap extract (Geofabrik New York, clipped to Manhattan + nearby shores with osmium)
+  raw/nyc.geojsonseq  OpenStreetMap extract (Geofabrik New York, clipped to New York City with osmium)
   raw/boro.geojson    NYC Open Data borough boundaries, water areas excluded (dataset gthc-hcne)
 Outputs:
   public/maps/manhattan/city.json   what the renderer draws: land, water, green space, streets, every building
   src/sim/maps/manhattan.json       what the simulation needs: the street graph and candidate places
+  public/maps/nyc/*.json            the other four boroughs (and Manhattan's far edges), in 2 km tiles the renderer
+                                    streams in around the camera: streets, buildings, parks, water, storefronts
 
 Coordinates are metres on a local flat projection: x east, z south, origin at Times Square.
 Map data © OpenStreetMap contributors (ODbL); NYC borough boundaries: NYC Department of City Planning.
@@ -21,50 +23,6 @@ Q = 0.5  # output grid (m)
 
 def proj(c):
     return ((c[0] - LON0) * KX, -(c[1] - LAT0) * KZ)
-
-# ---------------------------------------------------------------- land mask (25 m cells), per borough
-boro = json.load(open(os.path.join(RAW, 'boro.geojson')))
-X0, X1, Z0, Z1 = -7000, 8500, -14500, 9000   # region of interest
-CELL = 25
-NXC, NZC = int((X1 - X0) / CELL), int((Z1 - Z0) / CELL)
-mask = bytearray(NXC * NZC)          # 0 water/outside, else borough code
-land = []
-for f in boro['features']:
-    code = int(f['properties']['borocode'])
-    for poly in f['geometry']['coordinates']:
-        rings = [[proj(c) for c in r] for r in poly]
-        xs = [p[0] for p in rings[0]]; zs = [p[1] for p in rings[0]]
-        if max(xs) < X0 or min(xs) > X1 or max(zs) < Z0 or min(zs) > Z1: continue
-        land.append((code, rings))
-        edges = [(r[i], r[(i + 1) % len(r)]) for r in rings for i in range(len(r))]
-        j0 = max(0, int((min(zs) - Z0) / CELL)); j1 = min(NZC - 1, int((max(zs) - Z0) / CELL))
-        for j in range(j0, j1 + 1):
-            z = Z0 + (j + .5) * CELL
-            xs_ = sorted(a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) for a, b in edges if (a[1] > z) != (b[1] > z))
-            for k in range(0, len(xs_) - 1, 2):
-                i0 = max(0, math.ceil((xs_[k] - X0) / CELL - .5)); i1 = min(NXC - 1, math.floor((xs_[k + 1] - X0) / CELL - .5))
-                for i in range(i0, i1 + 1): mask[j * NXC + i] = code
-
-def boro_at(x, z):
-    i, j = int((x - X0) / CELL), int((z - Z0) / CELL)
-    return mask[j * NXC + i] if 0 <= i < NXC and 0 <= j < NZC else 0
-
-# distance (in cells) from Manhattan land, BFS out to 1.5 km
-near = [255] * (NXC * NZC)
-dq = collections.deque()
-for k, v in enumerate(mask):
-    if v == 1: near[k] = 0; dq.append(k)
-while dq:
-    k = dq.popleft(); d = near[k]
-    if d >= 60: continue
-    i, j = k % NXC, k // NXC
-    for ii, jj in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
-        if 0 <= ii < NXC and 0 <= jj < NZC and near[jj * NXC + ii] > d + 1:
-            near[jj * NXC + ii] = d + 1; dq.append(jj * NXC + ii)
-
-def from_manhattan(x, z):
-    i, j = int((x - X0) / CELL), int((z - Z0) / CELL)
-    return near[j * NXC + i] * CELL if 0 <= i < NXC and 0 <= j < NZC else 1e9
 
 # ---------------------------------------------------------------- helpers
 def num(v):
@@ -177,8 +135,75 @@ def obb(r):
             best = (area, u * c - v * s, u * s + v * c, max(us) - min(us), max(vs) - min(vs), ang)
     return best[1:]
 
+# ---------------------------------------------------------------- land mask (25 m cells), per borough
+boro = json.load(open(os.path.join(RAW, 'boro.geojson')))
+X0, X1, Z0, Z1 = -7000, 8500, -14500, 9000   # region of interest
+CELL = 25
+NXC, NZC = int((X1 - X0) / CELL), int((Z1 - Z0) / CELL)
+mask = bytearray(NXC * NZC)          # 0 water/outside, else borough code
+land = []
+for f in boro['features']:
+    code = int(f['properties']['borocode'])
+    for poly in f['geometry']['coordinates']:
+        rings = [[proj(c) for c in r] for r in poly]
+        xs = [p[0] for p in rings[0]]; zs = [p[1] for p in rings[0]]
+        if max(xs) < X0 or min(xs) > X1 or max(zs) < Z0 or min(zs) > Z1:
+            rings = [r for r in (simplify(r, 2.5) for r in rings) if len(r) >= 3]
+            if rings and abs(ring_area(rings[0])) > 2000: land.append((code, rings))
+            continue
+        land.append((code, rings))
+        edges = [(r[i], r[(i + 1) % len(r)]) for r in rings for i in range(len(r))]
+        j0 = max(0, int((min(zs) - Z0) / CELL)); j1 = min(NZC - 1, int((max(zs) - Z0) / CELL))
+        for j in range(j0, j1 + 1):
+            z = Z0 + (j + .5) * CELL
+            xs_ = sorted(a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) for a, b in edges if (a[1] > z) != (b[1] > z))
+            for k in range(0, len(xs_) - 1, 2):
+                i0 = max(0, math.ceil((xs_[k] - X0) / CELL - .5)); i1 = min(NXC - 1, math.floor((xs_[k + 1] - X0) / CELL - .5))
+                for i in range(i0, i1 + 1): mask[j * NXC + i] = code
+
+def boro_at(x, z):
+    i, j = int((x - X0) / CELL), int((z - Z0) / CELL)
+    return mask[j * NXC + i] if 0 <= i < NXC and 0 <= j < NZC else 0
+
+# the whole city on coarser 50 m cells, for the outer-borough tiles
+FX0, FZ0, FC = -26000, -20000, 50
+FNX, FNZ = 1040, 1040
+fmask = bytearray(FNX * FNZ)
+for code, rings in land:
+    edges = [(r[i], r[(i + 1) % len(r)]) for r in rings for i in range(len(r))]
+    zs = [p[1] for p in rings[0]]
+    for j in range(max(0, int((min(zs) - FZ0) / FC)), min(FNZ - 1, int((max(zs) - FZ0) / FC)) + 1):
+        z = FZ0 + (j + .5) * FC
+        xs_ = sorted(a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) for a, b in edges if (a[1] > z) != (b[1] > z))
+        for k in range(0, len(xs_) - 1, 2):
+            i0 = max(0, math.ceil((xs_[k] - FX0) / FC - .5)); i1 = min(FNX - 1, math.floor((xs_[k + 1] - FX0) / FC - .5))
+            for i in range(i0, i1 + 1): fmask[j * FNX + i] = code
+def nyc_at(x, z):
+    i, j = int((x - FX0) / FC), int((z - FZ0) / FC)
+    return fmask[j * FNX + i] if 0 <= i < FNX and 0 <= j < FNZ else 0
+
+# distance (in cells) from Manhattan land, BFS out to 1.5 km
+near = [255] * (NXC * NZC)
+dq = collections.deque()
+for k, v in enumerate(mask):
+    if v == 1: near[k] = 0; dq.append(k)
+while dq:
+    k = dq.popleft(); d = near[k]
+    if d >= 60: continue
+    i, j = k % NXC, k // NXC
+    for ii, jj in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+        if 0 <= ii < NXC and 0 <= jj < NZC and near[jj * NXC + ii] > d + 1:
+            near[jj * NXC + ii] = d + 1; dq.append(jj * NXC + ii)
+
+def from_manhattan(x, z):
+    i, j = int((x - X0) / CELL), int((z - Z0) / CELL)
+    return near[j * NXC + i] * CELL if 0 <= i < NXC and 0 <= j < NZC else 1e9
+
 # ---------------------------------------------------------------- read OSM
 buildings, parts, roads, green, water, pois, labels, rails, entrances = [], [], [], [], [], [], [], [], []
+far_buildings, far_roads, far_green, far_water, shops = [], [], [], [], []
+KEEP = ('building', 'building:part', 'height', 'building:levels', 'roof:shape', 'roof:height', 'roof:direction', 'roof:angle',
+        'building:colour', 'colour', 'roof:colour', 'building:material', 'building:facade:material', 'start_date')
 GREEN = {('leisure', 'park'): 'park', ('leisure', 'garden'): 'garden', ('leisure', 'playground'): 'play', ('leisure', 'pitch'): 'pitch',
          ('leisure', 'dog_park'): 'park', ('leisure', 'golf_course'): 'park', ('leisure', 'nature_reserve'): 'wood', ('landuse', 'grass'): 'grass',
          ('landuse', 'recreation_ground'): 'park', ('landuse', 'cemetery'): 'grass', ('natural', 'wood'): 'wood', ('landuse', 'forest'): 'wood',
@@ -210,12 +235,30 @@ def poi_kind(p):
     if l in ('fitness_centre', 'sports_centre'): return 'gym'
     return None
 
-for line in open(os.path.join(RAW, 'mh.geojsonseq')):
+# storefront signs: kind 0 grocery/deli, 1 restaurant, 2 cafe/bakery, 3 bar, 4 pharmacy, 5 clothing/jewellery, 6 bank, 7 other shop,
+# 8 laundry/cleaners, 9 hair/beauty (generic boards in the category's colour; no names or brands are drawn)
+def shop_kind(p):
+    a, s = p.get('amenity'), p.get('shop')
+    if s in ('supermarket', 'grocery', 'convenience', 'greengrocer', 'deli', 'butcher', 'seafood', 'alcohol', 'wine'): return 0
+    if a in ('restaurant', 'fast_food', 'ice_cream'): return 1
+    if a == 'cafe' or s in ('bakery', 'pastry', 'coffee', 'confectionery'): return 2
+    if a in ('bar', 'pub', 'nightclub'): return 3
+    if a == 'pharmacy' or s in ('chemist', 'pharmacy'): return 4
+    if s in ('clothes', 'shoes', 'jewelry', 'fashion', 'boutique', 'bag', 'watches', 'fashion_accessories'): return 5
+    if a == 'bank': return 6
+    if s in ('laundry', 'dry_cleaning'): return 8
+    if s in ('hairdresser', 'beauty', 'barber', 'nail_salon', 'cosmetics'): return 9
+    if s and s not in ('vacant', 'no', 'yes;vacant'): return 7
+    return None
+
+for line in open(os.path.join(RAW, 'nyc.geojsonseq')):
     line = line.strip('\x1e\n')
     if not line: continue
     f = json.loads(line); p = f['properties']; g = f['geometry']; gt = g['type']
     if gt == 'Point':
         x, z = proj(g['coordinates'])
+        sk = shop_kind(p)
+        if sk is not None and nyc_at(x, z): shops.append((x, z, sk))
         if boro_at(x, z) != 1: continue
         k = poi_kind(p)
         if k: pois.append([k, p.get('name'), round(x, 1), round(z, 1)])
@@ -235,7 +278,14 @@ for line in open(os.path.join(RAW, 'mh.geojsonseq')):
             if len(rings[0]) < 3: continue
             cx, cz = centroid(rings[0])
             b = boro_at(cx, cz)
-            if b != 1 and not (b and from_manhattan(cx, cz) < 1200) and not (top > 60 and X0 < cx < X1 and Z0 < cz < Z1): continue
+            sk = shop_kind(p)
+            if sk is not None and 'building' in p and nyc_at(cx, cz) and abs(ring_area(rings[0])) < 4000: shops.append((cx, cz, sk))
+            if b != 1 and not (b and from_manhattan(cx, cz) < 1200) and not (top > 60 and X0 < cx < X1 and Z0 < cz < Z1):
+                fb = nyc_at(cx, cz)
+                if fb and 'building' in p and abs(ring_area(rings[0])) > 12:
+                    far_buildings.append({'rings': [r for r in rings if len(r) >= 3], 'base': base, 'top': top, 'c': (cx, cz), 'boro': fb,
+                                          'p': {k: p[k] for k in KEEP if k in p}, 'area': abs(ring_area(rings[0]))})
+                continue
             rec = {'rings': [r for r in rings if len(r) >= 3], 'base': base, 'top': top, 'c': (cx, cz), 'p': p, 'boro': b,
                    'area': abs(ring_area(rings[0]))}
             (parts if 'building:part' in p and 'building' not in p else buildings).append(rec)
@@ -259,7 +309,11 @@ for line in open(os.path.join(RAW, 'mh.geojsonseq')):
         one = p.get('oneway')
         if one == '-1': pts.reverse()                      # one-way against the drawing direction
         mx, mz = pts[len(pts) // 2]
-        if not (X0 < mx < X1 and Z0 < mz < Z1) or (boro_at(mx, mz) != 1 and from_manhattan(mx, mz) > 1500 and p.get('bridge') != 'yes'): continue
+        if not (X0 < mx < X1 and Z0 < mz < Z1) or (boro_at(mx, mz) != 1 and from_manhattan(mx, mz) > 1500 and p.get('bridge') != 'yes'):
+            if ROAD[hw][1] < 5 and p.get('service') not in ('driveway', 'parking_aisle', 'drive-through') and (nyc_at(mx, mz) or p.get('bridge') == 'yes'):
+                if not (X0 < mx < X1 and Z0 < mz < Z1 and p.get('bridge') == 'yes'):
+                    far_roads.append({'hw': hw, 'pts': pts, 'bridge': p.get('bridge') == 'yes', 'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes'))})
+            continue
         roads.append({'hw': hw, 'pts': pts, 'name': p.get('name') or '', 'bridge': p.get('bridge') == 'yes',
                       'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes')), 'oneway': one in ('yes', '1', 'true', '-1') or (one is None and (hw.startswith('motorway') or p.get('junction') == 'roundabout'))})
         continue
@@ -270,8 +324,14 @@ for line in open(os.path.join(RAW, 'mh.geojsonseq')):
             rings = [simplify([proj(c) for c in r], .6) for r in poly]
             if len(rings[0]) < 3: continue
             cx, cz = centroid(rings[0])
-            if not (X0 < cx < X1 and Z0 < cz < Z1) or (boro_at(cx, cz) != 1 and from_manhattan(cx, cz) > 1200): continue
             area = abs(ring_area(rings[0]))
+            sk = shop_kind(p)
+            if sk is not None and nyc_at(cx, cz) and not ('building' in p and area > 4000): shops.append((cx, cz, sk))
+            if not (X0 < cx < X1 and Z0 < cz < Z1) or (boro_at(cx, cz) != 1 and from_manhattan(cx, cz) > 1200):
+                if nyc_at(cx, cz):
+                    if wat and p.get('water') != 'wastewater' and area > 30: far_water.append({'rings': rings})
+                    elif kind and area > 40 and kind != 'pier': far_green.append({'kind': kind, 'rings': rings, 'area': area})
+                continue
             if wat and p.get('water') not in ('wastewater',) and area > 30:
                 water.append({'rings': rings, 'pool': p.get('leisure') == 'swimming_pool'})
             elif kind and area > 40:
@@ -381,8 +441,99 @@ for b in solids:
     p = b['p']; h = b['top']
     city['buildings'].append([style_of(p, h), round_h(b['base']), round_h(h), colour(p.get('building:colour') or p.get('colour')),
                               colour(p.get('roof:colour')), [pack(r) for r in b['rings']], roof_of(b)])
+# ---------------------------------------------------------------- storefront signs
+# each mapped shop gets a sign board on the wall of its building that faces the street: the footprint edge whose
+# outside is nearest a street, at the shop's position along that edge
+def signs(points, solids, roads):
+    rg = collections.defaultdict(list)
+    for r in roads:
+        if ROAD[r['hw']][1] >= 4: continue
+        for (x0, z0), (x1, z1) in zip(r['pts'], r['pts'][1:]):
+            n = max(1, int(math.hypot(x1 - x0, z1 - z0) / 8))
+            for t in range(n + 1):
+                x, z = x0 + (x1 - x0) * t / n, z0 + (z1 - z0) * t / n; rg[(int(x // 40), int(z // 40))].append((x, z))
+    def street_gap(x, z):
+        best = 1e9
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for qx, qz in rg[(int(x // 40) + dx, int(z // 40) + dz)]: best = min(best, (qx - x) ** 2 + (qz - z) ** 2)
+        return math.sqrt(best)
+    bg = collections.defaultdict(list)
+    for j, b in enumerate(solids):
+        if b['base'] > 1: continue
+        xs = [q[0] for q in b['rings'][0]]; zs = [q[1] for q in b['rings'][0]]
+        for gx in range(int(min(xs) // 50), int(max(xs) // 50) + 1):
+            for gz in range(int(min(zs) // 50), int(max(zs) // 50) + 1): bg[(gx, gz)].append(j)
+    out, used = [], set()
+    for x, z, kind in points:
+        home = next((solids[j] for j in bg[(int(x // 50), int(z // 50))] if inside((x, z), solids[j]['rings'][0])), None)
+        if home is None or home['top'] < 3.5: continue
+        r = home['rings'][0]; ccw = ring_area(r) > 0; best = None
+        for i in range(len(r)):
+            (ax, az), (bx, bz) = r[i], r[(i + 1) % len(r)]
+            L = math.hypot(bx - ax, bz - az)
+            if L < 4: continue
+            nx, nz = ((bz - az) / L, -(bx - ax) / L) if ccw else (-(bz - az) / L, (bx - ax) / L)
+            t = max(1.5, min(L - 1.5, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / L))
+            px, pz = ax + (bx - ax) * t / L, az + (bz - az) * t / L
+            gap = street_gap(px + nx * 5, pz + nz * 5)
+            score = gap + .25 * math.hypot(px - x, pz - z)
+            if gap < 22 and (best is None or score < best[0]): best = (score, px, pz, nx, nz, min(L - 1, 7.5))
+        if not best: continue
+        _, px, pz, nx, nz, wd = best
+        key = (round(px / 3), round(pz / 3))
+        if key in used: continue
+        used.add(key)
+        out.append([round(px, 1), round(pz, 1), round(math.atan2(nx, nz), 2), round(wd, 1), kind])
+    return out
+city['shops'] = signs([s_ for s_ in shops if boro_at(s_[0], s_[1]) == 1 or (X0 < s_[0] < X1 and Z0 < s_[1] < Z1 and from_manhattan(s_[0], s_[1]) < 1200)], solids, roads)
+print(f"shop signs (Manhattan file) {len(city['shops'])} of {len(shops)} mapped shops city-wide", file=sys.stderr)
 os.makedirs(os.path.join(REPO, 'public/maps/manhattan'), exist_ok=True)
 with open(os.path.join(REPO, 'public/maps/manhattan/city.json'), 'w') as fh: json.dump(city, fh, separators=(',', ':'))
+
+# ---------------------------------------------------------------- the rest of the city, in 2 km tiles
+# Same record layout as city.json on a 1 m grid. Houses without a mapped roof get a low hipped roof, which is what
+# most detached and semi-detached houses in Queens, Staten Island and the outer Bronx have.
+TILE, QF = 2000, 1.0
+def packf(r):
+    flat, px, pz = [], 0, 0
+    for x, z in r:
+        ix, iz = int(round(x / QF)), int(round(z / QF)); flat += [ix - px, iz - pz]; px, pz = ix, iz
+    return flat
+tiles = collections.defaultdict(lambda: {'q': QF, 'roads': [], 'buildings': [], 'green': [], 'water': [], 'shops': []})
+tkey = lambda x, z: (int(math.floor(x / TILE)), int(math.floor(z / TILE)))
+HOUSE = ('house', 'detached', 'semidetached_house', 'bungalow', 'semi', 'residential')
+for b in far_buildings:
+    p = b['p']; h = b['top']; roof = roof_of(b)
+    if not roof and not p.get('roof:shape') and (p.get('building') or '').lower() in HOUSE and h < 13 and b['area'] < 260:
+        roof = [1, round_h(min(.32 * math.sqrt(b['area']), 3.2, (h - b['base']) * .4)), -1]
+    tiles[tkey(*b['c'])]['buildings'].append([style_of(p, h), round_h(b['base']), round_h(h), colour(p.get('building:colour') or p.get('colour')),
+                                              colour(p.get('roof:colour')), [packf(r) for r in b['rings']], roof])
+for r in far_roads:
+    w_, cls = ROAD[r['hw']]
+    if r['lanes'] and cls in (1, 2, 3): w_ = max(w_ * .6, min(w_ * 1.4, r['lanes'] * 3.4 + 4))
+    pts = []
+    for x, z in r['pts']:
+        q = (round(x / QF) * QF, round(z / QF) * QF)
+        if not pts or q != pts[-1]: pts.append(q)
+    if len(pts) < 2: continue
+    mx, mz = pts[len(pts) // 2]
+    tiles[tkey(mx, mz)]['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (min(15, int(r['lanes'] or 0)) << 5), 0, packf(pts)])
+for g in far_green: tiles[tkey(*centroid(g['rings'][0]))]['green'].append([g['kind'], [packf(r) for r in g['rings']]])
+for w in far_water: tiles[tkey(*centroid(w['rings'][0]))]['water'].append([0, [packf(r) for r in w['rings']]])
+far_signs = signs([s_ for s_ in shops if not (boro_at(s_[0], s_[1]) == 1 or (X0 < s_[0] < X1 and Z0 < s_[1] < Z1 and from_manhattan(s_[0], s_[1]) < 1200))],
+                  far_buildings, far_roads)
+for sg in far_signs: tiles[tkey(sg[0], sg[1])]['shops'].append(sg)
+out_dir = os.path.join(REPO, 'public/maps/nyc')
+os.makedirs(out_dir, exist_ok=True)
+for fn in os.listdir(out_dir): os.remove(os.path.join(out_dir, fn))
+index = []
+for (i, j), t in sorted(tiles.items()):
+    if not (t['buildings'] or t['roads']): continue
+    with open(os.path.join(out_dir, f'{i}_{j}.json'), 'w') as fh: json.dump(t, fh, separators=(',', ':'))
+    index.append([i, j, len(t['buildings'])])
+with open(os.path.join(out_dir, 'index.json'), 'w') as fh: json.dump({'tile': TILE, 'tiles': index}, fh, separators=(',', ':'))
+print(f'tiles {len(index)}: buildings {len(far_buildings)} roads {len(far_roads)} green {len(far_green)} water {len(far_water)} signs {len(far_signs)}', file=sys.stderr)
 
 # ---------------------------------------------------------------- street graph (sim)
 drive = [r for r in roads if r['hw'] in DRIVE and boro_at(*r['pts'][len(r['pts']) // 2]) == 1]

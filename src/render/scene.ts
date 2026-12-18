@@ -111,7 +111,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     const previous=fit;
     fit=portrait ? Math.min(width/((maxZ-minZ)*.79),height/(span*.86)) :
       Math.min(width/(span*.89),height/((maxZ-minZ)*.70));
-    controls.minZoom=fit*.57; controls.maxZoom=height/22;
+    controls.minZoom=fit*(real ? .3 : .57); controls.maxZoom=height/22;
     input.zoom=T.MathUtils.clamp(fit*original,controls.minZoom,controls.maxZoom);
     orbit.x+=Math.log(fit/previous);
     camera.zoom=Math.exp(orbit.x);
@@ -262,10 +262,12 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow,focusPoint,radius);
       vehicles.draw(alpha);
       life?.draw(alpha,dt,focusPoint,radius); trains?.draw(dt,focusPoint,radius);
+      real?.view(focusPoint.x,focusPoint.z,radius);
       if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {
         const target=controls.target;
-        offset.set(T.MathUtils.clamp(target.x,minX,maxX)-target.x,0,T.MathUtils.clamp(target.z,minZ,maxZ)-target.z);
+        const B=real?.extent ?? w.bounds;   // real maps: pan anywhere in the city, not just the simulated borough
+        offset.set(T.MathUtils.clamp(target.x,B.minX,B.maxX)-target.x,0,T.MathUtils.clamp(target.z,B.minZ,B.maxZ)-target.z);
         target.add(offset); input.position.add(offset);
       }
       landscape.weather(w.weather,dt,w.t,daylight,camera.zoom*renderer.getPixelRatio());

@@ -24,6 +24,8 @@ export interface CityMap {
   /** kind (0 subway, 1 rail), flags (1 bridge/viaduct, 2 cutting/embankment, layer << 2), name, points: open-air track only */
   rails?: [number, number, number, number[]][];
   entrances?: [number, number][];
+  /** storefront signs: x, z, facing (three.js y-rotation), width, trade (0 grocery … 9 salon) */
+  shops?: [number, number, number, number, number][];
 }
 
 type Ring = T.Vector2[];
@@ -213,7 +215,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const CHUNK = 900;
 
   // ---------------------------------------------------------------- water and land
-  const water = new T.Mesh(new T.PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2).translate(0, -1.6, 0),
+  const water = new T.Mesh(new T.PlaneGeometry(160000, 160000).rotateX(-Math.PI / 2).translate(0, -1.6, 0),
     new T.MeshStandardMaterial({ color: 0x2f5062, roughness: .3, metalness: .05 }));
   water.material.onBeforeCompile = ripple;
   scene.add(water);
@@ -938,6 +940,191 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     return best && { place: best, distance };
   }
 
+  // ---------------------------------------------------------------- storefront signs
+  // A painted board over each mapped shop's street door, coloured by trade (green grocers and delis, red restaurants,
+  // blue pharmacies and banks...), generic lettering only, and backlit after dark like the real box signs.
+  const SIGN: number[][] = [[0x2e7d4f, 0x3f8a3a, 0xc9a227], [0xa8322d, 0x8c2a2a, 0xc0562b], [0x6b4a33, 0x2f2a28, 0x7a5a3c], [0x3a2b4f, 0x1f2a36, 0x6a2232],
+    [0x2d63a8, 0x2d63a8, 0xb8342f], [0x222225, 0xe8e6e0, 0x3b3b40], [0x1f4f8a, 0x0f5f5a, 0x1f3f6a], [0xd8d4c8, 0x2a5b7a, 0x7a2a2a, 0xc49a2c, 0x30343a, 0x4d7a3a],
+    [0x3a8fb7, 0x5aa0c8, 0x2a6f9a], [0xb0507a, 0x222225, 0x8a4aa0]];
+  const signs = { value: 0 };
+  const signMaterial = new T.MeshLambertMaterial({ emissive: 0xffffff, emissiveIntensity: 1 });
+  signMaterial.onBeforeCompile = shader => {
+    shader.uniforms.signs = signs;
+    shader.vertexShader = 'varying vec2 vSign;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvSign=uv;');
+    // lettering: a row of pale blocks across the middle of the board, gaps between "words", near-only
+    shader.fragmentShader = 'uniform float signs; varying vec2 vSign; float letter=0.;\n' + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      vec2 sg=vec2(vSign.x*14.,vSign.y); vec2 fw=max(fwidth(sg),vec2(1e-4));
+      float row=smoothstep(.3-fw.y,.3+fw.y,sg.y)*(1.-smoothstep(.7-fw.y,.7+fw.y,sg.y));
+      float cell=step(fract(sin(floor(sg.x)*91.7)*4375.5),.82)*smoothstep(.18-fw.x,.18+fw.x,fract(sg.x))*(1.-smoothstep(.82-fw.x,.82+fw.x,fract(sg.x)));
+      letter=row*cell*step(.08,vSign.x)*step(vSign.x,.92)*(1.-smoothstep(.2,.6,fw.x));
+      float pale=dot(diffuseColor.rgb,vec3(.3,.59,.11))>.6 ? 0. : 1.;
+      diffuseColor.rgb=mix(diffuseColor.rgb,pale>.5 ? vec3(.95,.93,.86) : vec3(.12,.12,.14),letter*.85);`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance=(diffuseColor.rgb*.55+letter*.5)*signs;');
+  };
+  const signGeometry = new T.BoxGeometry(1, .9, .16);
+  const signMesh = (list: number[][]) => {
+    const mesh = new T.InstancedMesh(signGeometry, signMaterial, Math.max(1, list.length));
+    const m = new T.Matrix4(), qt = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3();
+    let n = 0;
+    for (const [x, z, ang, wd, kind] of list) {
+      if (wd < 2) continue;
+      const h = hash(Math.round(x * 7) ^ Math.round(z * 13)), pal = SIGN[kind] ?? SIGN[7];
+      qt.setFromAxisAngle(UP, ang);
+      v.set(x + Math.sin(ang) * .2, 3.95 + (h - .5) * .3, z + Math.cos(ang) * .2);
+      mesh.setMatrixAt(n, m.compose(v, qt, sc.set(Math.max(2.5, wd) * (.8 + .2 * h), 1, 1)));
+      mesh.setColorAt(n++, col.setHex(pal[Math.floor(h * 997) % pal.length]).offsetHSL(0, 0, (h - .5) * .08));
+    }
+    mesh.count = n; mesh.receiveShadow = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    return mesh;
+  };
+  if (map.shops?.length) scene.add(signMesh(map.shops));
+
+  // ---------------------------------------------------------------- Liberty Island
+  // The map has the star fort and pedestal (top 46.9 m) but not the statue: a simple robed figure in verdigris copper,
+  // torch raised, facing the harbour entrance (south-east), torch flame at about 93 m like the real one. Lit at night.
+  const copper = new T.MeshLambertMaterial({ color: 0x7fae9c }), flame = new T.MeshLambertMaterial({ color: 0xe0a640, emissive: 0xffb347, emissiveIntensity: .2 });
+  const statue = new T.Group();
+  const part = (geo: T.BufferGeometry, x: number, y: number, z: number, mat: T.Material = copper, rz = 0, rx = 0) => {
+    const m = new T.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); m.castShadow = m.receiveShadow = true; statue.add(m);
+  };
+  part(new T.CylinderGeometry(3.1, 4.6, 27, 9), 0, 13.5, 0);                              // robe
+  part(new T.CylinderGeometry(2.6, 3.4, 6, 9), 0, 30, 0);                                  // shoulders
+  part(new T.SphereGeometry(2.2, 10, 8), 0, 35.2, .3);                                     // head
+  for (let k = 0; k < 7; k++) {                                                            // the crown's seven rays
+    const a = (k - 3) * .38, ray = new T.ConeGeometry(.35, 3.6, 4).translate(0, 1.8, 0);
+    const m = new T.Mesh(ray, copper); m.position.set(Math.sin(a) * 1.9, 36.4, Math.cos(a) * 1.9 + .3);
+    m.rotation.set(Math.cos(a) * 1.15, 0, -Math.sin(a) * 1.15); statue.add(m);
+  }
+  part(new T.CylinderGeometry(.8, 1.1, 14, 6), 3.6, 38, -.4, copper, -.16);               // raised right arm
+  part(new T.CylinderGeometry(1.1, .7, 2.4, 6), 4.75, 45.6, -.4);                          // torch
+  part(new T.ConeGeometry(1.1, 2.8, 7), 4.75, 48.2, -.4, flame);                           // flame
+  part(new T.BoxGeometry(1.4, 7, 4.4), -3.6, 26.5, .8, copper, .15, -.2);                 // tablet in the left arm
+  statue.position.set(-4978, 46.9, 7633); statue.rotation.y = Math.PI / 4;
+  scene.add(statue);
+
+  // ---------------------------------------------------------------- the other boroughs, streamed by tile
+  // Brooklyn, Queens, the Bronx and Staten Island come as 2 km tiles (public/maps/nyc) loaded around the camera and
+  // dropped when it moves away: streets, parks, water, every building extruded to its mapped height, shop signs.
+  type Tile = { q: number; roads: [number, number, number, number, number[]][]; buildings: CityMap['buildings']; green: [string, number[][]][]; water: [number, number[][]][]; shops: number[][] };
+  const TILE = 2000, phoneLike = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches, MAXT = phoneLike ? 6 : 14;
+  const tileSet = new Set<string>(), loaded = new Map<string, T.Group>(), pending = new Set<string>(), queue: [string, Tile][] = [];
+  fetch(import.meta.env.BASE_URL + 'maps/nyc/index.json').then(r => r.json()).then((ix: { tiles: [number, number, number][] }) => {
+    for (const [i, j] of ix.tiles) tileSet.add(`${i},${j}`);
+  }).catch(() => { /* tiles are optional: Manhattan alone still works */ });
+  const buildTile = (d: Tile, ti: number, tj: number) => {
+    // 4 m building cells over the tile (plus a margin), so street and park trees stay out of buildings
+    const ox = ti * TILE - 100, oz = tj * TILE - 100, CW = (TILE + 200) / 4, cells = new Uint8Array(CW * CW);
+    const cellAt = (x: number, z: number) => { const i = Math.floor((x - ox) / 4), j = Math.floor((z - oz) / 4); return i < 0 || j < 0 || i >= CW || j >= CW ? -1 : j * CW + i; };
+    const g = new T.Group(), tq = d.q, st = new Soup(), gr = new Soup(), wa = new Soup(), bs = new Soup();
+    for (const [cls, width, , , packed] of d.roads) {
+      const pts = unpack(packed, tq), half = width / 2, y = ROAD_Y[cls] ?? .1;
+      col.setHex(ROAD[cls] ?? ROAD[1]);
+      let along = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], L = a.distanceTo(b);
+        if (L < .01) continue;
+        const dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, nx = -dz * half, nz = dx * half, e = Math.min(half, 6);
+        const x0 = a.x - dx * e, z0 = a.y - dz * e, x1 = b.x + dx * e, z1 = b.y + dz * e;
+        const v = [st.vert(x0 + nx, y, z0 + nz, 0, 1, 0, col, along - e, 1, half), st.vert(x0 - nx, y, z0 - nz, 0, 1, 0, col, along - e, -1, half),
+          st.vert(x1 - nx, y, z1 - nz, 0, 1, 0, col, along + L + e, -1, half), st.vert(x1 + nx, y, z1 + nz, 0, 1, 0, col, along + L + e, 1, half)];
+        if ((-2 * nz) * (x1 - x0 - 2 * nx) - (-2 * nx) * (z1 - z0 - 2 * nz) >= 0) st.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else st.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
+        along += L;
+      }
+    }
+    for (const [kind, rings] of d.green) flat(gr, rings.map(r => unpack(r, tq)), .04 + (kind === 'park' || kind === 'wood' ? 0 : .02), col.setHex(GREEN[kind] ?? 0x8db06c), 1);
+    for (const [, rings] of d.water) { const rs = rings.map(r => unpack(r, tq)), b = bbox(rs[0]); flat(wa, rs, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x2f5062 : 0x4a6f80), 2); }
+    d.buildings.forEach(([style, base, top, colour, roofColour, packed, roof]) => {
+      const rings = packed.map(r => unpack(r, tq)).filter(r => r.length >= 3);
+      if (!rings.length || top - base < .5) return;
+      const fb = bbox(rings[0]);
+      for (let x = Math.floor(fb[0] / 4) * 4 + 2; x < fb[1]; x += 4) for (let z = Math.floor(fb[2] / 4) * 4 + 2; z < fb[3]; z += 4) {
+        const c = cellAt(x, z); if (c >= 0 && !cells[c] && inPolygon(x, z, rings)) cells[c] = 1;
+      }
+      const p0 = rings[0][0], seed = hash(Math.round(p0.x * 3) * 92821 ^ Math.round(p0.y * 3)), k = Math.floor(seed * 1e6);
+      const palette = WALL[style] ?? WALL[0];
+      col.setHex(palette[Math.floor(seed * palette.length)]);
+      if (colour >= 0) { col.lerp(tmp.setHex(colour), .65).getHSL(hsl); if (hsl.s > .22) col.setHSL(hsl.h, .22, hsl.l); }
+      col.offsetHSL(0, 0, (hash(k * 7 + 3) - .5) * .06);
+      const [shape, rise] = roof || [0, 0];
+      const eave = shape === 1 || shape === 2 ? top - rise : top, para = !shape && top - base > 7 ? (style === 1 ? .7 : 1.1) : 0;
+      if (eave - base > .3) walls(bs, rings, base, para ? top + para : eave, col, style, seed);
+      if (para) walls(bs, rings, top, top + para, tmp.copy(col).multiplyScalar(.82), 7, 0, true);
+      // pitched house roofs are asphalt shingle in greys and browns; flat roofs tar or pale membrane
+      if (roofColour >= 0) { col.setHex(roofColour).getHSL(hsl); if (hsl.s > .22) col.setHSL(hsl.h, .22, hsl.l); }
+      else col.setHex(shape ? [0x5a5652, 0x6b5f55, 0x4a4c50, 0x7a6a5c][Math.floor(hash(k * 17) * 4)] : style === 1 ? 0x8c9096 : ROOF[Math.floor(hash(k * 13 + 5) * ROOF.length)]);
+      if (shape === 1 || shape === 2) crown(bs, rings[0], Math.max(base, eave), top, shape, col);
+      else flat(bs, rings, top, col, 10);
+    });
+    // trees: London planes and honey locusts along local streets, scattered stands in parks and woods
+    const tt: number[] = [], free = (x: number, z: number) => { const c = cellAt(x, z); return c >= 0 && !cells[c]; };
+    for (const [cls, width, flags, , packed] of d.roads) {
+      if (cls !== 1 || flags & 1) continue;
+      const pts = unpack(packed, tq);
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], L = a.distanceTo(b), dx = (b.x - a.x) / L, dz = (b.y - a.y) / L;
+        for (let s = 8; s < L - 8; s += 12) for (const side of [1, -1]) {
+          const h = hash(Math.round(a.x * 3 + s) * 31 + Math.round(a.y) + side);
+          if (h < .4) continue;
+          const off = width / 2 + 1.6, x = a.x + dx * s - dz * off * side, z = a.y + dz * s + dx * off * side;
+          if (free(x, z)) tt.push(x, z, .55 + h * .3, h);
+        }
+      }
+    }
+    d.green.forEach(([kind, rings], gi) => {
+      const rate = density[kind]; if (!rate) return;
+      const rs = rings.map(r => unpack(r, tq)), b = bbox(rs[0]), n = Math.min(3000, Math.round((b[1] - b[0]) * (b[3] - b[2]) * rate));
+      for (let k = 0; k < n; k++) {
+        const x = b[0] + hash(gi * 7919 + k * 2 + ti * 131) * (b[1] - b[0]), z = b[2] + hash(gi * 7919 + k * 2 + 1 + tj * 137) * (b[3] - b[2]);
+        if (free(x, z) && inPolygon(x, z, rs)) tt.push(x, z, .75 + hash(k * 31 + gi) * .6, hash(k * 17 + gi * 3));
+      }
+    });
+    if (tt.length) {
+      const n = tt.length / 4, crowns = new T.InstancedMesh(crownGeometry, crownMaterial, n), trunks = new T.InstancedMesh(trunkGeometry, trunkMaterial, n);
+      for (let i = 0; i < n; i++) {
+        const h = tt[i * 4 + 3];
+        m.compose(pos.set(tt[i * 4], 0, tt[i * 4 + 1]), quat.setFromAxisAngle(UP, h * 6.28), scl.setScalar(tt[i * 4 + 2]));
+        crowns.setMatrixAt(i, m); trunks.setMatrixAt(i, m);
+        crowns.setColorAt(i, col.setHSL(.27 + h * .06, .38 + h * .12, .16 + h * .05));
+      }
+      for (const mesh of [crowns, trunks]) { mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; g.add(mesh); }
+    }
+    const part = (s: Soup, m: T.Material, shadow = false) => { if (!s.i.length) return; const mesh = new T.Mesh(s.geometry(), m); mesh.receiveShadow = true; mesh.castShadow = shadow; g.add(mesh); };
+    part(st, roadMaterial); part(gr, groundMaterial); part(wa, poolMaterial); part(bs, buildingMaterial, true);
+    if (d.shops.length) g.add(signMesh(d.shops));
+    return g;
+  };
+  const drop = (key: string) => {
+    const g = loaded.get(key); if (!g) return;
+    scene.remove(g); loaded.delete(key);
+    g.traverse(o => { if (o instanceof T.Mesh && o.geometry !== signGeometry && o.geometry !== crownGeometry && o.geometry !== trunkGeometry) o.geometry.dispose(); if (o instanceof T.InstancedMesh) o.dispose(); });
+  };
+  /** Keeps the tiles within reach of the view loaded (nearest first, a couple of fetches at a time) and builds at most one per frame. */
+  const view = (x: number, z: number, radius: number) => {
+    if (!tileSet.size) return;
+    const R = T.MathUtils.clamp(radius, 1500, 6000), want: [string, number][] = [];
+    for (let i = Math.floor((x - R) / TILE); i <= Math.floor((x + R) / TILE); i++)
+      for (let j = Math.floor((z - R) / TILE); j <= Math.floor((z + R) / TILE); j++) {
+        const key = `${i},${j}`;
+        if (tileSet.has(key)) want.push([key, Math.hypot((i + .5) * TILE - x, (j + .5) * TILE - z)]);
+      }
+    want.sort((a, b) => a[1] - b[1]);
+    const keep = new Set(want.slice(0, MAXT).map(([k]) => k));
+    for (const key of [...loaded.keys()]) if (!keep.has(key)) drop(key);
+    for (const key of keep) {
+      if (loaded.has(key) || pending.has(key) || pending.size >= 2) continue;
+      pending.add(key);
+      fetch(`${import.meta.env.BASE_URL}maps/nyc/${key.replace(',', '_')}.json`).then(r => r.json()).then((d: Tile) => queue.push([key, d]))
+        .catch(() => tileSet.delete(key)).finally(() => pending.delete(key));
+    }
+    const next = queue.shift();
+    if (next && keep.has(next[0]) && !loaded.has(next[0])) { const [ti, tj] = next[0].split(',').map(Number), g = buildTile(next[1], ti, tj); loaded.set(next[0], g); scene.add(g); }
+  };
+  // the whole city's land, for the camera's limits (New Jersey, traced last, is left out)
+  const extent = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  for (const b of landBoxes.slice(0, -1)) { extent.minX = Math.min(extent.minX, b[0]); extent.maxX = Math.max(extent.maxX, b[1]); extent.minZ = Math.min(extent.minZ, b[2]); extent.maxZ = Math.max(extent.maxZ, b[3]); }
+
   return {
     streets,
     transit: transitInput,
@@ -952,11 +1139,13 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const share = h >= 17 ? .85 : h < 1 ? .6 : h < 5 ? .22 : h < 8 ? .55 : .5;
       lights.value = power * share; day.value = 1 - power;
       buildingMaterial.emissiveIntensity = 1.5;
-      roadMaterial.emissiveIntensity = power * .025; lamps.value = power * .7;
+      roadMaterial.emissiveIntensity = power * .025; lamps.value = power * .7; signs.value = power * .9; flame.emissiveIntensity = .2 + power * 1.6;
       const f = foliage(t);
       season.value.setRGB(1, 1, 1).lerp(tmp.setRGB(.86, .84, .72), 1 - f.lawn);
       crownMaterial.color.copy(summer).lerp(fall, f.autumn).lerp(bare, 1 - f.leaves);
     },
     pick,
+    view,
+    extent,
   };
 }

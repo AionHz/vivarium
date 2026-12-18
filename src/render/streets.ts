@@ -147,7 +147,41 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   const poles = new Crowd(scene, new T.CylinderGeometry(.09, .12, 5.2, 5).translate(0, 2.6, 0), 1500,
     new T.MeshLambertMaterial({ color: 0x3c4146 }));
   const ferry = new Crowd(scene, ferryGeometry(), 6, paint);
-  for (const c of [...fleets, ferry]) c.mesh.castShadow = true;
+  const parked = [new Crowd(scene, carGeometry(), 3000, paint), new Crowd(scene, truckGeometry(false), 300, paint)];
+  for (const c of [...fleets, ferry, ...parked]) c.mesh.castShadow = true;
+
+  // ---------------------------------------------------------------- parked cars: New York's curbs are full
+  // Both curbs of side streets, and avenues wide enough to keep a parking lane outside their traffic lanes; a car
+  // length (6.3 m) per space, with gaps for hydrants, driveways, bus stops and the no-standing zone before each corner.
+  const curbOf = roads.map((k, i) => {
+    if (k.cls !== 1 && k.cls !== 2) return 0;
+    const total = k.cls === 1 ? (k.oneway ? 1 : 2) : Math.max(2, Math.min(k.oneway ? 5 : 6, Math.round((k.width - 4) / 3.3)));
+    const n = k.oneway ? total : Math.max(1, Math.floor(total / 2));
+    const outer = k.oneway ? (n - 1) / 2 * 3.2 : (n - .5) * 3.2, side = k.width / 2 - 1.25;
+    return side - outer >= 2.6 && !lanes.some(l => l.way === i && l.bus) ? side : 0;
+  });
+  const curbBox = roads.map(k => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of k.pts) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+    return { minX, maxX, minZ, maxZ };
+  });
+  const parkedAt = new Map<number, Float32Array>();
+  const spaces = (i: number) => {
+    let out = parkedAt.get(i);
+    if (out) return out;
+    const k = roads[i], side = curbOf[i], list: number[] = [];
+    const corners = stopsOf[i].map(st => st.s).concat(0, k.L);
+    for (const sd of [1, -1]) for (let u = 9, n = 0; u < k.L - 9; u += 6.3, n++) {
+      const h = hash(i * 131 + n * 7.7 + (sd > 0 ? 0 : 3.3));
+      if (h < .2 || corners.some(c => Math.abs(c - u) < 11)) continue;
+      at(k, u, sd * side, P);
+      // two-way streets: cars face the way traffic runs on their side
+      const ang = Math.atan2(P.dx, P.dz) + (k.oneway || sd > 0 ? 0 : Math.PI);
+      list.push(P.x, P.y, P.z, ang, h < .26 ? 1 : 0, PAINT[Math.floor(hash(i * 17 + n) * PAINT.length)]);
+    }
+    parkedAt.set(i, out = new Float32Array(list));
+    return out;
+  };
   const SIGNAL = [0x3dff8f, 0xffc23d, 0xff4a3d];
 
   // ---------------------------------------------------------------- sidewalk crowds: walkers on every block within reach
@@ -271,7 +305,15 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
           sw.active = on;
         });
       }
-      for (const f of [...fleets, bodies, heads, lights, poles, ferry]) f.mesh.count = 0;
+      for (const f of [...fleets, bodies, heads, lights, poles, ferry, ...parked]) f.mesh.count = 0;
+      if (show) roads.forEach((_, i) => {
+        if (!curbOf[i] || !near(curbBox[i], focus.x, focus.z, RW)) return;
+        const a = spaces(i);
+        for (let j = 0; j < a.length; j += 6) {
+          if ((a[j] - focus.x) ** 2 + (a[j + 2] - focus.z) ** 2 > RW * RW) continue;
+          parked[a[j + 4]].put(a[j], a[j + 1], a[j + 2], a[j + 3], 1, a[j + 4] ? 0xffffff : a[j + 5]);
+        }
+      });
       const step = Math.min(.1, dt);
       const sub = step > .05 ? 2 : 1;
       for (const lane of lanes) {
@@ -321,7 +363,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
         const g = (want - seg[i - 1]) / (seg[i] - seg[i - 1]), a = path[i - 1], b = path[i];
         ferry.put(a[0] + (b[0] - a[0]) * g, -1.6, a[1] + (b[1] - a[1]) * g, Math.atan2(b[0] - a[0], b[1] - a[1]), 1, 0xffffff);
       }
-      for (const f of [...fleets, bodies, heads, lights, poles, ferry]) f.flush();
+      for (const f of [...fleets, bodies, heads, lights, poles, ferry, ...parked]) f.flush();
     },
   };
 }
