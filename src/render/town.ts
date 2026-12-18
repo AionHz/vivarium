@@ -230,6 +230,17 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
       const len=(curb-entry.z)*dir;
       const garage=p.kind==='house' && !!(p.seed&2);
       if (len>0) paths.add(entry.x,curb-dir*len/2,p.kind==='house' ? 1.75 : 4,len,.035);
+      // businesses, civic buildings and apartment blocks sit on paved lots (forecourt and parking to the curb), not lawn
+      if (p.kind!=='house' && p.kind!=='farm') {
+        const z0=Math.min(curb,p.z-p.d/2-4), z1=Math.max(curb,p.z+p.d/2+4);
+        paths.add(p.x,(z0+z1)/2,p.w+8,z1-z0,.031,p.zone==='I' ? 0x9b9f9d : 0xb3b3ac);
+        // a row of painted stalls where the forecourt is deep enough to park in
+        const toCurb=Math.sign(curb-p.z), gap=Math.abs(curb-(p.z+toCurb*p.d/2));
+        if (gap>11 && p.zone!=='D') for (let k=-p.w/2+2;k<=p.w/2-2;k+=3.2) {
+          if (Math.abs(p.x+k-entry.x)<4) continue; // keep the walkway to the door clear
+          paths.add(p.x+k,curb-toCurb*5.5,.16,5,.034,0xf2f2ee);
+        }
+      }
       if (p.kind==='house') {
         const side = garage ? dir : random() > .5 ? -1 : 1;
         const drive=garage ? len : 18;
@@ -291,8 +302,10 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   });
   const glows=pools.bake(scene,horizontal(),halo);
   let lastCover=-1, lastNear:boolean|undefined, lastLeaf='';
+  // after dark colour vision fades (rods), so lawns read grey-blue rather than green
+  const nightGround=new T.Color(0x8e96a0), dormant=new T.Color(0xaba58b), lawn=new T.Color(0x8aa35c), soil=new T.Color(0x8c7656), sprout=new T.Color(0x7e9c4b), ripe=new T.Color(0xc9ab62), stubble=new T.Color(0xb9a779);
   const bareTwig=new T.Color(0x817668), summer=new T.Color(0x5d7f3e), spring=new T.Color(0x8fae55), fall=new T.Color(0xc77a2e), brown=new T.Color(0x8a6a45);
-  return (cover:number, power:number, near:boolean, t:number) => {
+  return (cover:number, power:number, near:boolean, t:number, dark=0) => {
     const f=foliage(t), key=`${f.leaves.toFixed(2)}|${f.autumn.toFixed(2)}|${near}`;
     if (lastNear!==near || key!==lastLeaf) {
       for (const m of detailed) m.visible=near;
@@ -311,12 +324,25 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
       for (const i of pineTree.userData.caps) colors.setXYZ(i,tint.r,tint.g,tint.b);
       colors.needsUpdate=true;
     }
-    grass.color.setHex(0xaba58b).lerp(snow,cover);
-    field.color.setHex(0xb9a779).lerp(snow,cover);
+    // lawns and verges: dormant straw in winter, green through the growing season, dulling late in summer
+    grass.color.copy(dormant).lerp(lawn,f.lawn*(1-f.ripe*.35)).lerp(snow,cover).lerp(nightGround,dark*.55);
+    // fields: last year's stubble, spring-tilled soil, young corn, full green, drying gold, then harvested stubble
+    field.color.copy(stubble).lerp(soil,f.till).lerp(sprout,f.crop).lerp(ripe,f.ripe).lerp(stubble,f.harvest).lerp(snow,cover).lerp(nightGround,dark*.55);
     bulbs.visible = power > .15 && near;
     glows.visible = power > .045;
     halo.uniforms.power.value = power * .59;
   };
+}
+
+// Most US low-slope commercial roofs are grey or white membrane, not the dark shingle colours pitched roofs use.
+// Dark flat roofs become weathered grey; deliberate brand colours (diner, gas canopy, daycare) stay.
+const membrane=new T.Color(0xb4b8b9), roofTint=new T.Color();
+const PITCHED=new Set(['house','farm','church','townhall','library']), BRANDED=new Set(['diner','gas','daycare']);
+function flatRoof(p:{kind:string;roofColor:number;seed:number}) {
+  if (PITCHED.has(p.kind) || BRANDED.has(p.kind)) return p.roofColor;
+  roofTint.setHex(p.roofColor);
+  if (roofTint.getHSL({h:0,s:0,l:0}).l>.38) return p.roofColor;
+  return roofTint.lerp(membrane,.55+(p.seed%5)*.06).getHex();
 }
 
 export function town(scene:T.Scene, w: WorldState) {
@@ -462,7 +488,7 @@ export function town(scene:T.Scene, w: WorldState) {
           }
           parts[1].push(g);
         }
-        else if (group.userData.roofs.includes(part)) parts[2].push(paint(g,p.roofColor));
+        else if (group.userData.roofs.includes(part)) parts[2].push(paint(g,flatRoof(p)));
         else parts[0].push(g);
       }
     }
@@ -561,9 +587,9 @@ export function town(scene:T.Scene, w: WorldState) {
     sync,
     residents,
     mood(enabled:boolean) { moodLens.value=enabled; },
-    update(depth:number, power:number,near:boolean,t:number) {
+    update(depth:number, power:number,near:boolean,t:number,dark=0) {
       const cover = 1 - Math.exp(-depth / 3.8);
-      terrain(cover, power,near,t);
+      terrain(cover, power,near,t,dark);
       amount.value = cover * .8;
       powerUniform.value=power;
       windows.emissiveIntensity=1.8;

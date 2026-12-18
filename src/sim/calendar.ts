@@ -11,10 +11,14 @@ export const hourOf = (t: number) => minuteOfDay(t) / 60;
 /** Deciduous canopy for a central-Iowa town: leaf-out from late April, full by mid-May, colour from late
  *  September, bare by early November. Shape follows the usual temperate phenology; the exact day numbers are
  *  programmed estimates. Returns leaves 0..1 (how much canopy) and autumn 0..1 (how far the colour has turned). */
-export function foliage(t: number): { leaves: number; autumn: number } {
+/** Visual season, 0..1 ramps by day of year. Lawns green up in April and go dormant after hard frosts in November.
+ *  Fields follow the Iowa corn calendar: planted late April–May, green from June, drying from late August,
+ *  harvested October (USDA NASS Usual Planting and Harvesting Dates). */
+export function foliage(t: number): { leaves: number; autumn: number; lawn: number; till: number; crop: number; ripe: number; harvest: number } {
   const doy = dayOfYear(dateOf(t));
   const ramp = (a: number, b: number) => Math.min(1, Math.max(0, (doy - a) / (b - a)));
-  return { leaves: ramp(110, 135) * (1 - ramp(292, 310)), autumn: ramp(262, 292) };
+  return { leaves: ramp(110, 135) * (1 - ramp(292, 310)), autumn: ramp(262, 292), lawn: ramp(85, 120) * (1 - ramp(300, 330)),
+    till: ramp(100, 125), crop: ramp(140, 185), ripe: ramp(235, 265), harvest: ramp(275, 300) };
 }
 
 export function dateOf(t: number): Date {
@@ -77,17 +81,28 @@ export function schoolDay(t: number): boolean {
 /** Calendar day of the year, independent of the viewer's time zone and DST (keeps seeds deterministic everywhere). */
 function dayOfYear(d: Date) { return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5); }
 
-/** Sun elevation (degrees) and azimuth (radians, 0 = south, + west) for the town. */
+/** US daylight saving time: clocks run an hour ahead from the second Sunday in March to the first Sunday in November
+ *  (Energy Policy Act of 2005). Weekdays come from UTC so the answer doesn't depend on the viewer's time zone. */
+export function isDST(d: Date) {
+  const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+  const firstSunday = (month: number, from: number) => from + (7 - new Date(Date.UTC(y, month, from)).getUTCDay()) % 7;
+  if (m < 2 || m > 10) return false;
+  if (m > 2 && m < 10) return true;
+  return m === 2 ? day >= firstSunday(2, 8) : day < firstSunday(10, 1);
+}
+
+/** Sun elevation (degrees) and azimuth (radians, 0 = south, + west) for the town, on the town's wall clock. */
 export function sun(t: number): { elev: number; az: number; rise: number; set: number } {
   const d = dateOf(t);
   const decl = -23.44 * Math.cos((2 * Math.PI / 365) * (dayOfYear(d) + 10)) * Math.PI / 180;
   const lat = LAT * Math.PI / 180;
-  const ha = ((minuteOfDay(t) - SOLAR_NOON) / 4) * Math.PI / 180; // 15° per hour
+  const noon = SOLAR_NOON + (isDST(d) ? 60 : 0);
+  const ha = ((minuteOfDay(t) - noon) / 4) * Math.PI / 180; // 15° per hour
   const sinE = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha);
   const elev = Math.asin(sinE);
   const az = Math.atan2(Math.sin(ha), Math.cos(ha) * Math.sin(lat) - Math.tan(decl) * Math.cos(lat));
   const h0 = Math.acos(Math.max(-1, Math.min(1, -Math.tan(lat) * Math.tan(decl)))) * 180 / Math.PI;
-  return { elev: elev * 180 / Math.PI, az, rise: SOLAR_NOON - h0 * 4, set: SOLAR_NOON + h0 * 4 };
+  return { elev: elev * 180 / Math.PI, az, rise: noon - h0 * 4, set: noon + h0 * 4 };
 }
 export const isDark = (t: number) => sun(t).elev < -4;
 

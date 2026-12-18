@@ -158,7 +158,12 @@ The scenario script reports paired differences across seeds with two-sided Stude
 **Foliage** (src/render/town.ts, src/sim/calendar.ts `foliage`)
 - Deciduous trees leaf out from late April, are full by mid-May, turn in late September to October, and are bare by early November. The day numbers are programmed estimates for central Iowa.
 
-## Parameters
+### Visual realism pass (v6.1)
+- Daylight saving time: the sun now follows US DST (second Sunday in March to first Sunday in November, Energy Policy Act of 2005), so June sunsets fall near 9 PM instead of 8 PM.
+- Ground by season: lawns green up in April and go dormant after November frosts. Fields follow the Iowa corn calendar (planted late April–May, dry down from late August, harvest in October; USDA NASS *Usual Planting and Harvesting Dates*). **Programmed:** the exact ramp days and colours.
+- Low-slope commercial roofs are drawn as grey membrane (most US flat roofs are TPO, EPDM or modified bitumen, usually light grey or white). Businesses and apartment blocks sit on paved lots with painted stalls where the forecourt is deep enough.
+- After dark, ground colours fade towards grey-blue (night vision relies on rods, which can't see colour).
+
 
 ```ts
 sleepHours: { weekday: 8.80, weekend: 9.59 } // ATUS 2024, civilian average
