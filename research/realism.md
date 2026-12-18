@@ -1,0 +1,98 @@
+# Real-world calibration notes (US, small-town baseline)
+
+Numbers below are population-level anchors, not prescriptions for a 250-person town. “Unverified” means no defensible general estimate was found; do not treat it as calibrated data. Quotes are short source excerpts.
+
+## 1. Time use
+
+ATUS 2024 civilian population averages (hours per person per calendar day; weekday / weekend+holiday): sleep 8.80 / 9.59; eating/drinking 1.18 / 1.36; household activities 1.87 / 2.35 (housework subset 0.56 / 0.77); childcare household 0.38 / 0.37; socializing/communicating 0.44 / 0.94; TV 2.36 / 3.16; sports/exercise/recreation 0.30 / 0.33. Paid work, all civilians 4.37 / 1.22; employed full-time workers average 8.44 hours on weekdays worked and 5.77 on weekend/holiday days worked. Commuting: 0.?? — use commute-time data rather than infer from activity categories (not separately reported in the cited table).
+
+Source: [BLS ATUS 2024 Table 2](https://www.bls.gov/news.release/pdf/atus.pdf#page=10), quote: “averages per day on weekdays and weekends, 2024 annual averages.” Sleep quote: “Sleeping² | 8.80 | 9.59”; social quote: “Socializing and communicating | 0.44 | 0.94.” Work-on-days-worked source: [BLS 2024 results](https://www.bls.gov/news.release/archives/atus_06262025.htm), quote: “averaged 8.4 hours of work on weekdays they worked.”
+
+## 2. Typical schedules
+
+- Shift pattern: 2024–25 wage/salary workers, 85.2% regular daytime; 5.3% evenings, 3.4% nights, 1.9% rotating, 2.1% irregular, 1.0% split, 1.1% other. Source: [BLS Table 7](https://www.bls.gov/news.release/flex2.t07.htm), quote: “Percent working a regular daytime schedule.”
+- Remote-capable workers, 2025: 52% hybrid, 27% exclusively remote, 21% on-site (Gallup February 2025). This is only the remote-capable subset, not the whole workforce. Source: [Gallup work location indicator](https://www.gallup.com/401384/indicator-hybrid-remote.aspx), quote: “2/1/25 | 27 | 52 | 21.”
+- School start/end: varies by district, grade, and state; no national typical start/end pair established here. Morning school anchor sometimes used for simulation: (unverified). Common work shift clock-time distribution: (unverified; BLS source above gives schedule categories, not start/end times).
+
+## 3. Demographics and work
+
+- 2020–24 ACS national household anchors: average household size 2.53; married-couple households 46.9%; householders living alone total 28.8% (13.1% male + 15.7% female). Source: [Census ACS 2020–24 comparison profile](https://www2.census.gov/about/training-workshops/2026/2026-03-11-using-acs-estimates-margins-of-error-presentation.pdf#page=29), quote: “Average household size | 2.53.”
+- Population age shares requested (0–4, 5–17, 18–24, 25–44, 45–64, 65+): use ACS S0101 for the selected county/place; no single “small-town” distribution is sound. National exact bins not transcribed here (unverified).
+- Employment rate is strongly age- and place-dependent; set from the chosen county's ACS DP03. No town-specific anchor supplied (unverified).
+- Job mix: use a town's ACS/CBP industry counts where possible. Retail, healthcare/social assistance, education, accommodation/food, manufacturing, construction/trades, and public administration are plausible categories but no universal small-town percentages (unverified).
+
+## 4. Social
+
+- Dunbar-style nested network sizes: intimate ~1.5, close ~5, best ~15, good ~50, broader personal network ~150. Treat as approximate network layers, not a hard cap. Source: [Dunbar review](https://nyaspubs.onlinelibrary.wiley.com/doi/full/10.1111/nyas.15309), quote: “layers at 1.5 … 5 … 15 … 50 … 150.”
+- US close friends: 12% reported none in the 2021 American Perspectives Survey; 36% reported 4–9 and 13% reported 10+. This survey does not justify a precise mean. Source: [Survey Center of American Life](https://www.americansurveycenter.org/research/the-state-of-american-friendship-change-challenges-and-loss/), quote: “13 percent of Americans say they have 10 or more close friends.”
+- Couples meeting online: about 39% of heterosexual couples in a nationally representative 2017 survey (historical, not 2026). Source: [Stanford report](https://news.stanford.edu/stories/2019/08/online-dating-popular-way-u-s-couples-meet), quote: “about 39 percent … reported meeting their partner online.”
+- Average first-date-to-relationship time: (unverified). Homophily by age/education: broad assortative mating is documented, but a single universally applicable numerical coefficient for a town sim is (unverified).
+- Loneliness: 2024 CDC Household Pulse analysis exists; prevalence depends on frequency threshold and subgroup. Simulator probability (unverified; do not conflate occasional loneliness with frequent loneliness). Source: [2024 HPS analysis](https://pmc.ncbi.nlm.nih.gov/articles/PMC13815036/), quote: “secondary analysis … Phase 4.2 of the CDC Household Pulse Survey.”
+
+## 5. Personality
+
+- Big Five: five continuous dimensions—extraversion, agreeableness, conscientiousness, neuroticism, openness. There is no universal raw-score mean/SD across instruments, so simulate standardized z-scores (mean 0, SD 1) as a modeling convention, not a population finding. Source: [APA Dictionary](https://dictionary.apa.org/big-five-personality-model), quote: “dimensions are usually labeled extraversion, neuroticism, agreeableness, conscientiousness, and openness.”
+- Extraversion is conceptually outward orientation toward people/things; it is associated with sociability but no universal “times per week” effect size is supplied here. Source: [APA Dictionary: extraversion](https://dictionary.apa.org/extraversion), quote: “orientation … toward the outer world of people and things.”
+- Neuroticism/stress reactivity, openness/novelty adoption, conscientiousness/punctuality: plausible trait-behavior links, but simulator-ready effect sizes vary by measure/context (unverified). Do not assign deterministic behaviors from a trait.
+
+## 6. Innovation diffusion
+
+- Rogers' conventional adopter shares: innovators 2.5%, early adopters 13.5%, early majority 34%, late majority 34%, laggards 16%. They are idealized categories, not a guaranteed empirical distribution for every innovation. Source: [Rogers categories summary in peer-reviewed paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC3772073/), quote: “innovators (2.5%), early adopters (13.5%), early majority (34%), late majority (34%), and laggards (16%).”
+- Bass model, time measured in years: p (external/innovation) 0.01–0.03; q (imitation) 0.3–0.5. Calibrate per product/community; do not apply those annual values directly to daily ticks. Source: [Bass model paper](https://onlinelibrary.wiley.com/doi/full/10.1002/asmb.70124), quote: “typical ranges are p∈(0.01,0.03) and q∈(0.3,0.5).”
+
+## 7. Needs, emotion, contagion
+
+- Maslow: commonly represented as physiological, safety, love/belonging, esteem, self-actualization; the strict fixed hierarchy has limited empirical support. Source: [Simply Psychology overview](https://www.simplypsychology.org/maslow.html), quote: “physiological, safety, love and belonging, esteem, and self-actualization.”
+- Sims-like need decay/replenishment rates: no human research provides universal per-hour game-meter decay constants (unverified). Pick game parameters and label them as tuning values.
+- Hedonic adaptation half-life: no general half-life applies across events/persons (unverified).
+- Fowler & Christakis: observational network analysis reported a friend becoming happy associated with about 15% higher odds/probability of happiness in the focal person, with effects varying by network distance and geography. Source: [BMJ paper](https://www.bmj.com/content/337/bmj.a2338), quote: “a friend becoming happy was associated with a 25% increased probability of the ego being happy.” (That 25% refers to geographic/social conditions specified in the paper, not a universal contagion coefficient.)
+- Crowd panic and rumor-spread rates: no stable universal rate; event, network, trust, and exposure drive outcomes (unverified). Avoid single “panic speed” constants.
+
+## 8. December
+
+- At latitude 40°N around the December solstice, daylight is about 9h 20m (roughly sunrise 7:20, sunset 4:40 local solar/standard time; longitude/time zone shift clock readings). Source: [timeanddate sunrise/sunset calculator](https://www.timeanddate.com/sun/usa/new-york?month=12), quote: “December 21 … Daylight … 9 hours, 15 minutes.” New York is near 41°N; use local coordinates for exact times.
+- Shopping peak days, Christmas church attendance, and holiday travel share: highly dependent on year, definition, and region; robust current numeric anchors not verified here.
+- Seasonal affective disorder: estimates vary by latitude and diagnostic definition; no single US prevalence number used here (unverified).
+
+## 9. Animals
+
+- US households with dogs/cats: current AVMA/APPA estimates differ by survey method and year; percentages not verified for this file (unverified).
+- Typical dog walks/day: depends on dog, household, and health; no national representative daily count verified (unverified).
+- Deer, squirrels, songbirds, and raccoons are plausible small-town wildlife, but local species and activity depend on region/habitat. Exact daily activity patterns: (unverified; use local wildlife references). Avoid spawning these as universal residents.
+
+## 10. Existing life-simulation projects
+
+- Stanford Generative Agents / Smallville: agents use memories, reflection, planning, and natural-language interactions to produce emergent town behavior. [Paper](https://arxiv.org/abs/2304.03442) — “memory stream, reflection, and planning.”
+- a16z AI Town: open-source virtual town where LLM agents interact through a shared world/game loop. [GitHub](https://github.com/a16z-infra/ai-town) — “A virtual town where AI characters live, chat and socialize.”
+- Project Sid: multi-agent civilization-scale simulation emphasizing emergent social/economic behavior. [Project page](https://www.altera.al/project-sid) — “multi-agent framework for simulating societies.”
+- Dwarf Fortress: world history plus individual creature needs, relationships, jobs, and events. [Official site](https://www.bay12games.com/dwarves/) — “Create a dwarven fortress and try to help your dwarves survive.”
+- The Sims: needs motives drive autonomous choices and player-directed activity. [EA overview](https://www.ea.com/games/the-sims/the-sims-4) — “fulfill their needs.”
+- NetLogo: agent-based modeling environment for explicit rules and local interactions. [NetLogo](https://ccl.northwestern.edu/netlogo/) — “programming environment for agent-based modeling.”
+- Mesa: Python framework for building agent-based models with agents, space, and data collection. [Mesa](https://mesa.readthedocs.io/) — “agent-based modeling in Python.”
+
+## Parameters
+
+```ts
+sleepHours: { weekday: 8.80, weekend: 9.59 } // ATUS 2024, civilian average
+workHoursIfWorked: { weekday: 8.44, weekend: 5.77 } // ATUS 2024, full-time employed
+mealHours: { weekday: 1.18, weekend: 1.36 } // ATUS
+householdHours: { weekday: 1.87, weekend: 2.35 } // ATUS, all household activities
+childcareHours: { weekday: 0.38, weekend: 0.37 } // ATUS, household childcare
+socialHours: { weekday: 0.44, weekend: 0.94 } // ATUS
+TVHours: { weekday: 2.36, weekend: 3.16 } // ATUS
+exerciseHours: { weekday: 0.30, weekend: 0.33 } // ATUS sports/exercise/recreation
+workSchedule: { daytime: 0.852, evening: 0.053, night: 0.034, rotating: 0.019 } // BLS 2024-25
+remoteCapableWork: { hybrid: 0.52, remote: 0.27, onsite: 0.21 } // Gallup 2025; subset only
+householdSizeMean: 2.53 // ACS 2020-24
+livingAloneHouseholds: 0.288 // ACS 2020-24; male+female householder
+socialLayers: [1.5, 5, 15, 50, 150] // Dunbar-style approximate rings
+closeFriendsNoneShare: 0.12 // American Perspectives Survey 2021
+onlineMeetCoupleShare: 0.39 // heterosexual couples, survey 2017
+bigFiveZ: { mean: 0, sd: 1 } // standardization convention, not universal norm
+rogersAdopters: [0.025, 0.135, 0.34, 0.34, 0.16]
+bassAnnual: { p: [0.01, 0.03], q: [0.3, 0.5] }
+decemberDaylightHoursAt40N: 9.3 // approximate solstice; verify by coordinates
+needDecayRates: null // no universal research calibration
+panicRate: null // no universal research calibration
+rumorRate: null // no universal research calibration
+```
