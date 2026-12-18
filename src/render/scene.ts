@@ -6,6 +6,7 @@ import { personThought } from '../sim/world.ts';
 import type { WorldState, Vec2 } from '../sim/types.ts';
 import { actors, type Mode, type Selection } from './actors.ts';
 import { town } from './town.ts';
+import { traffic } from './traffic.ts';
 import { precipitation } from './weather.ts';
 
 export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>void) {
@@ -39,7 +40,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     value.copy(goal).addScaledVector(delta.add(change),decay);
     velocity.addScaledVector(change,-frequency).multiplyScalar(decay);
   }
-  const landscape=town(scene,w), crowd=actors(scene,w), weather=precipitation(scene);
+  const landscape=town(scene,w), crowd=actors(scene,w), vehicles=traffic(scene,w), weather=precipitation(scene);
   const hemi=new T.HemisphereLight(0xd7eaff,0x9d8f85), key=new T.DirectionalLight();
   key.castShadow=true; key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{near:10,far:span*3});
@@ -58,6 +59,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     const dusk=Math.exp(-Math.pow((s.elev-1.5)/7,2)), cloud=w.weather.cloud;
     const darkness=1-T.MathUtils.smoothstep(s.elev,-5,4.5);
     crowd.headlights(darkness);
+    vehicles.headlights(darkness);
     lights=w.outage ? 0 : darkness;
     sky.setHex(0x29364f).lerp(blue,day).lerp(peach,dusk*.48);
     haze.color.copy(sky);
@@ -145,16 +147,29 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   resize(); overview(true); window.addEventListener('resize',resize);
   const tip=document.createElement('div');
   tip.className='glass tooltip'; tip.hidden=true; root.append(tip);
-  function hit(x:number,y:number,touch=false):Selection {
+  type TruckHit={kind:'truck'; name:string; detail:string};
+  function hit(x:number,y:number,touch=false):Selection|TruckHit {
     pointer.set(x/width*2-1,1-y/height*2);
     ray.setFromCamera(pointer,camera);
     const hit=landscape.pick(ray.ray);
-    const id=crowd.pick(camera,pointer.x,pointer.y,ray.ray,hit && !hit.place.outdoor ? hit.distance : Infinity,touch ? 16 : 11);
+    const occlusion=hit && !hit.place.outdoor ? hit.distance : Infinity;
+    const truck=vehicles.pick(ray.ray,occlusion);
+    if (truck) return {kind:'truck',...truck};
+    const id=crowd.pick(camera,pointer.x,pointer.y,ray.ray,occlusion,touch ? 16 : 11);
     if (id!==-1) return {kind:'person',id};
     return hit ? {kind:'place',id:hit.place.id} : null;
   }
   let startX=0,startY=0, multi=false, hoverTimer=0;
   function hideTip() { clearTimeout(hoverTimer); tip.hidden=true; }
+  function showTip(x:number,y:number) {
+    tip.hidden=false;
+    tip.style.left=Math.min(width-tip.offsetWidth-8,x+12)+'px';
+    tip.style.top=Math.max(6,Math.min(height-tip.offsetHeight-8,y-tip.offsetHeight-8))+'px';
+  }
+  function showTruck(truck:TruckHit,x:number,y:number) {
+    tip.innerHTML=`<div><strong>${escape(truck.name)}</strong><span>${escape(truck.detail)}</span></div>`;
+    showTip(x,y);
+  }
   canvas.addEventListener('pointerleave',hideTip);
   canvas.addEventListener('wheel',hideTip,{passive:true});
   canvas.addEventListener('pointermove',e=>{
@@ -164,6 +179,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     hoverTimer=window.setTimeout(()=>{
       const s=hit(e.clientX,e.clientY);
       if (!s) return;
+      if (s.kind==='truck') { showTruck(s,e.clientX,e.clientY); return; }
       if (s.kind==='person') {
         const p=w.people[s.id];
         const activity=personActivity(w,p), thought=personThought(w,p);
@@ -176,9 +192,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
         for (const p of w.people) if (p.alive && p.mode==='at' && p.placeId===s.id) present++;
         tip.innerHTML=venueIcon(place.kind)+`<div><strong>${escape(place.name)}</strong><span>${present} here</span></div>`;
       }
-      tip.hidden=false;
-      tip.style.left=Math.min(width-tip.offsetWidth-8,e.clientX+12)+'px';
-      tip.style.top=Math.max(6,Math.min(height-tip.offsetHeight-8,e.clientY-tip.offsetHeight-8))+'px';
+      showTip(e.clientX,e.clientY);
     },280);
   });
   canvas.addEventListener('pointerdown',e=>{
@@ -188,10 +202,12 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   });
   canvas.addEventListener('pointerup',e=>{
     if (multi || e.button!==0 || Math.hypot(startX-e.clientX,startY-e.clientY)>5) return;
-    onPick(hit(e.clientX,e.clientY,e.pointerType==='touch'));
+    const s=hit(e.clientX,e.clientY,e.pointerType==='touch');
+    if (s?.kind==='truck') showTruck(s,e.clientX,e.clientY);
+    else onPick(s);
   });
   function sync() {
-    landscape.sync(); places=w.places.length; builds=w.counters.builds; sites=w.counters.sites;
+    landscape.sync(); vehicles.sync(); places=w.places.length; builds=w.counters.builds; sites=w.counters.sites;
     lastTime=lastShadow=-1;
   }
   return {
@@ -232,12 +248,13 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
         landscape.residents();
         lastTime=w.t;
       }
-      if (stepped || lodChanged) landscape.update(w.weather.snowDepth,lights,near);
+      if (stepped || lodChanged) landscape.update(w.weather.snowDepth,lights,near,w.t);
       if (lodChanged) lastShadow=-1;
       landscape.mood(state.mode==='mood');
       shadow();
       const radius=40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
       crowd.draw(alpha,1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow,focusPoint,radius);
+      vehicles.draw(alpha);
       if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {
         const target=controls.target;

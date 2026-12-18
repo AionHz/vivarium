@@ -127,6 +127,9 @@ header button:first-of-type{margin-left:auto}
 .tip:focus{outline:none}
 /* why card: signed parts of the mood target, then the last decision */
 .why{margin:12px 0 4px;padding-top:10px;border-top:var(--divider)}
+.ledger{margin-top:10px;padding-top:2px;border-top:var(--divider)}
+.ledger .stats{margin-top:6px;font-weight:600}
+.ledger .place-count{align-items:flex-start;margin-top:6px;line-height:1.35}
 .why-bar{display:flex;align-items:center;gap:6px}
 .why-bar>.icon{width:15px;height:15px;color:var(--muted)}
 .dbar{position:relative;flex:1;height:18px;border-radius:5px;background:#ffffff0d}

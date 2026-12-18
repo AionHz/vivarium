@@ -1,3 +1,5 @@
+import type { MediaState } from './media.ts';
+import type { ProgressState } from './progress.ts';
 // All world state is plain data (Maps/arrays/typed arrays) so it can be structuredClone'd for experiments.
 import type { Rng } from './rng.ts';
 
@@ -43,7 +45,7 @@ export interface Place {
   outdoor: boolean;
   vacantLot?: boolean;
   /** construction under way on a vacant lot: what it becomes and when work started / finishes */
-  site?: { kind: PlaceKind; t0: number; t1: number; floors?: number };
+  site?: { kind: PlaceKind; t0: number; t1: number; floors?: number; name?: string; founder?: number };
   positions?: Record<string, number>; // role headcounts after expansion, contraction or small-town calibration
   staff: number;           // job headcount multiplier (big offices / hospital)
   zone: 'D' | 'U' | 'S' | 'I' | 'R'; // downtown · urban · suburb · industrial · rural
@@ -60,6 +62,7 @@ export interface Job {
   wage: number;               // $/hour
   stress: number;             // 0..1
   remote?: boolean;
+  since?: number;             // minute they started this job (set lazily for the founding townsfolk)
 }
 
 export interface Rel {
@@ -165,7 +168,7 @@ export interface Animal {
 }
 
 export type TopicKind = 'product' | 'rumor' | 'event' | 'alert' | 'group' | 'place';
-export type ProductEffect = 'none' | 'fun' | 'social' | 'health' | 'status' | 'mobility';
+export type ProductEffect = 'none' | 'fun' | 'social' | 'health' | 'status' | 'mobility' | 'warmth' | 'chores' | 'community' | 'money';
 export interface Topic {
   id: number; kind: TopicKind; name: string; icon: string;
   t0: number;
@@ -223,9 +226,11 @@ export interface WorldState {
   feed: FeedItem[];
   samples: Sample[];
   hist: { n: number; t: number[] }; // per-person history ring: slots written so far, slot times (insight.ts)
+  media?: MediaState; // creators and audiences (media.ts)
+  progress?: ProgressState; // inventions, projects and friction (progress.ts)
   growthBase?: Partial<Record<PlaceKind, number>>; // residents per venue of each kind when the town was seeded
   fluWave?: boolean; // a flu wave was announced and hasn't eased yet
-  counters: { appts: number; topics: number; events: number; animals: number; convos: number; quits: number; hires: number; referrals: number; expansions: number; introductions: number; reunions: number; dates: number; couples: number; births: number; builds: number; sites: number; moveIns: number; starts: number };
+  counters: { appts: number; topics: number; events: number; animals: number; convos: number; quits: number; hires: number; referrals: number; expansions: number; introductions: number; reunions: number; dates: number; couples: number; births: number; builds: number; sites: number; moveIns: number; starts: number; args: number; fights: number; reported: number; raises: number; promotions: number };
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   woods: { x: number; z: number; w: number; d: number };
   river: { x: number; w: number; z0: number; z1: number };

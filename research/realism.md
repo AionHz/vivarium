@@ -121,6 +121,43 @@ The scenario script reports paired differences across seeds with two-sided Stude
   - Move-outs are not modelled; arrivals are net.
 - Country swap: the holidays, school calendar, climate fit, build times and migration rate are the parameters another country would replace.
 
+## 12. Inventions, fights, creators, careers, traffic and foliage (v6)
+
+**What other simulations taught us, and what we took**
+- Generative Agents (Smallville): memory, then reflection, then plans, and each layer measurably adds believability. [Paper](https://arxiv.org/abs/2304.03442). Vivarium already has a memory stream and learned place and activity scores. v6 adds a learned layer for invention: the domains people care about shift with their own successes and failures and their friends' wins.
+- Project Sid: agents that start the same specialise into roles over time. [Paper](https://arxiv.org/abs/2411.00114). Our version uses no LLM: job expertise and prior wins steer what each person tries to invent, and tenure steers who is promoted.
+- Dwarf Fortress: personality comes through as remembered experiences and text rather than numbers. [Adams 2017, Characterization and Emergent Narrative](https://wileywiggins.com//documents/dorf/Adams%20-%20Characterization%20and%20Emergent%20Narrative%20in%20Dwarf%20F.pdf). Fights, raises, virality and inventions all leave first-person memories (🥊 💵 📈 💡).
+- Sugarscape: inequality emerges from simple rules plus interaction. [NetLogo model](https://ccl.northwestern.edu/netlogo/models/Sugarscape3WealthDistribution). Before v6 every worker in a role earned one wage for life. Raises, promotions, royalties and creator income now let the wage and money spread develop over time.
+- RimWorld storyteller: a pacing director that chooses events to make drama. [RimWorld wiki](https://rimworldwiki.com/wiki/AI_Storytellers). **Rejected**: it trades realism for story, so Vivarium keeps every event rate tied to a measured or labelled rate.
+- Frameworks (Mesa, NetLogo, Agents.jl) run on desktop or server. Vivarium stays in browser TypeScript so it can run on a phone; no download was needed.
+
+**Inventions** (src/sim/progress.ts)
+- Recombinant growth: new ideas are combinations of existing ones, so the space of possible inventions grows with the stock of knowledge. [Weitzman 1998](https://dash.harvard.edu/entities/publication/73120378-853d-6bd4-e053-0100007fdf3b). We start from 15 technologies of 2026 and combine pairs. Later generations are harder (lower odds, longer projects).
+- Need drives direction: everyday friction (cold commutes, chores, loneliness, illness, money worries, boredom) is sampled hourly per person and steers what they try.
+- Rate check: Iowa ran about 0.9 utility patents per 1,000 residents a year. [Patent Leaderboard, Iowa 2025](https://www.patentleaderboard.com/2025/state/iowa).
+- Firm formation: new firms are a small share of employers each year. [CRS on the Business Dynamics Statistics](https://www.congress.gov/crs_external_products/IF/PDF/IF12792/IF12792.2.pdf). A successful invention founds a company only when enough people adopt it.
+- Adoption uses the existing word-of-mouth topic model. The Bass benchmarks (p ≈ 0.01–0.03, q ≈ 0.3–0.5 a year) are in Parameters.
+- **Programmed:** project start odds (0.0003 × O² × (0.5+C) a day), effort per evening, abandonment, success odds, quality spread, patent filing share, the royalty share, the firm threshold (5% adoption; founders must be adults out of school), and the friction weights.
+
+**Fights** (src/sim/conflict.ts)
+- US simple assault: 14.4 victimizations per 1,000 persons aged 12+ in 2024. [BJS, Criminal Victimization 2024](https://bjs.ojp.gov/library/publications/criminal-victimization-2024). The calibration run gives 14.3 per 1,000 aged 12+ a year.
+- **Programmed:** the base escalation odds per argument, the multipliers (bar ×4, late night ×2, age, sex, temper, hostility), the injury share (25%) and the reporting share (45%). There are no fights under age 14, and family rows involving a child stay verbal.
+
+**Creators and streaming** (src/sim/media.ts)
+- 18% of Americans 13+ create and share content (Edison Research 2025, via [PPC Land](https://ppc.land/nearly-one-third-of-young-americans-create-content-online-survey-finds/); secondary report).
+- Streaming is 47.5% of US TV viewing (Dec 2025). [Nielsen The Gauge](https://www.nielsen.com/news-center/2026/streaming-shatters-multiple-records-in-december-2025-with-47-5-of-tv-viewing-according-to-nielsens-the-gauge/)
+- **Programmed:** follower distribution, growth and churn, viral odds, income per follower, and the fame threshold (50k).
+
+**Careers** (src/sim/careers.ts)
+- The earnings-experience profile is concave: steep early, flatter late. [Mincer equation notes, U. Chicago Econ 350](https://cehd.uchicago.edu/wp-content/uploads/2021/01/Econ350-Mincer-Equation-HO-STATIC_2023-01-02a_jbb.pdf). Quits already follow JOLTS (about 2.0% a month in 2025). [BLS JOLTS](https://www.bls.gov/news.release/jolts.htm)
+- **Programmed:** the raise size (about 5% early in a career down to 0.5%, scaled by conscientiousness) and the promotion odds after two years. With no room above them at their own workplace, people step up by taking a better role at another employer of the same kind.
+
+**Traffic** (src/render/traffic.ts, render-only)
+- Delivery trucks, semis, regional jets and turboprops, small planes and summer boats run on programmed schedules (see that file). They don't touch the simulation's random stream.
+
+**Foliage** (src/render/town.ts, src/sim/calendar.ts `foliage`)
+- Deciduous trees leaf out from late April, are full by mid-May, turn in late September to October, and are bare by early November. The day numbers are programmed estimates for central Iowa.
+
 ## Parameters
 
 ```ts
@@ -146,4 +183,9 @@ decemberDaylightHoursAt40N: 9.3 // approximate solstice; verify by coordinates
 needDecayRates: null // no universal research calibration
 panicRate: null // no universal research calibration
 rumorRate: null // no universal research calibration
+simpleAssaultPer1k12plus: 14.4 // BJS NCVS 2024
+streamingShareOfTV: 0.475 // Nielsen Dec 2025
+creatorShare13plus: 0.18 // Edison 2025 (secondary)
+patentsPer1kIowa: 0.9 // Patent Leaderboard 2025
+quitsPerMonth: 0.020 // BLS JOLTS 2025 average
 ```

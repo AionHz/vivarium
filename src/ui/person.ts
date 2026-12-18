@@ -4,6 +4,9 @@ import type { Activity, Person, WorldState } from '../sim/types.ts';
 import { NEEDS } from '../sim/types.ts';
 import { fmtDate, fmtTime } from '../sim/calendar.ts';
 import { personThought } from '../sim/world.ts';
+import { DOMAINS } from '../sim/progress.ts';
+import { tenureYears } from '../sim/careers.ts';
+import { fmt as fmtFollowers } from '../sim/media.ts';
 import { HIST_EVERY, personHistory } from '../sim/insight.ts';
 import { closest, romantic } from '../render/actors.ts';
 import { activityIcon, button, escape, moodIcon, personActivity, svg, venueIcon, type Icon } from './icons.ts';
@@ -144,7 +147,7 @@ export function personPanel(root: HTMLElement) {
       <button data-action="follow" aria-label="${followLabel}" aria-pressed="${follow}" title="${followLabel}">${svg('follow')}</button>${button('close', 'close', 'Close inspector')}</header>
       <div class="current-activity">${activityIcon(p.activity)}<strong>${escape(activity)}</strong></div>
       ${thought && thought.toLowerCase()!==activity.toLowerCase() ? `<div class="thought">${moodIcon(p.mood)}${escape(thought)}</div>` : ''}
-      <div class="stats"><span title="${escape(job?.role ?? (p.school ? 'Student' : 'No job'))}">${work} ${escape(job?.role ?? (p.school ? 'Student' : '—'))}</span><b>$${Math.round(p.money).toLocaleString('en-US')}</b></div>`);
+      <div class="stats"><span title="${escape(job?.role ?? (p.school ? 'Student' : 'No job'))}">${work} ${escape(job?.role ?? (p.school ? 'Student' : '—'))}</span><b>$${Math.round(p.money).toLocaleString('en-US')}</b></div>${extras(w, p)}`);
     why(w, p);
     life(w, p);
     set(els.needs, `<div class="meters">${NEEDS.map((key) => bar(svg(key), p.needs[key], key)).join('')}</div>
@@ -161,4 +164,16 @@ export function personPanel(root: HTMLElement) {
     return true;
   }
   return { mount, update, toggle };
+}
+
+/** What else they are: an inventor at work on something, a creator with an audience. */
+function extras(w: WorldState, p: Person) {
+  const project = w.progress?.projects.find((x) => x.who === p.id), creator = w.media?.creators.get(p.id);
+  const made = w.progress?.tech.filter((t) => t.by === p.id) ?? [];
+  const rows: string[] = [];
+  if (p.job) { const y = tenureYears(w, p); rows.push(`${svg('work')} ${y < 1 ? 'Under a year' : `${Math.floor(y)} year${y >= 2 ? 's' : ''}`} in this job · $${p.job.wage.toFixed(2)}/h`); }
+  if (project) rows.push(`${svg('energy')} Inventing: ${escape(DOMAINS[project.domain].toLowerCase())} · ${Math.min(99, Math.round(project.done / project.need * 100))}%`);
+  if (made.length) rows.push(`${svg('star')} Invented ${made.map((t) => escape(t.name)).join(', ')}`);
+  if (creator) rows.push(`${svg('social')} ${escape(creator.handle)} · ${fmtFollowers(creator.followers)} followers · ${escape(creator.niche)}`);
+  return rows.map((row) => `<div class="place-count">${row}</div>`).join('');
 }

@@ -8,6 +8,15 @@ export const minuteOfDay = (t: number) => ((t % DAY) + DAY) % DAY;
 export const dow = (t: number) => (START_DOW + dayIndex(t)) % 7;
 export const hourOf = (t: number) => minuteOfDay(t) / 60;
 
+/** Deciduous canopy for a central-Iowa town: leaf-out from late April, full by mid-May, colour from late
+ *  September, bare by early November. Shape follows the usual temperate phenology; the exact day numbers are
+ *  programmed estimates. Returns leaves 0..1 (how much canopy) and autumn 0..1 (how far the colour has turned). */
+export function foliage(t: number): { leaves: number; autumn: number } {
+  const doy = dayOfYear(dateOf(t));
+  const ramp = (a: number, b: number) => Math.min(1, Math.max(0, (doy - a) / (b - a)));
+  return { leaves: ramp(110, 135) * (1 - ramp(292, 310)), autumn: ramp(262, 292) };
+}
+
 export function dateOf(t: number): Date {
   return new Date(START_DATE.y, START_DATE.m, START_DATE.d + dayIndex(t), 0, minuteOfDay(t));
 }

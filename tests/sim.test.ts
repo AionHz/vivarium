@@ -8,6 +8,9 @@ import { DAY, minuteOfDay } from '../src/sim/calendar.ts';
 import { isOpen } from '../src/sim/brain.ts';
 import { rand } from '../src/sim/rng.ts';
 import { at, EXAMPLES, SCENARIOS } from '../src/scenarios.ts';
+import { progressTick, sampleFriction } from '../src/sim/progress.ts';
+import { escalate } from '../src/sim/conflict.ts';
+import { careersDaily } from '../src/sim/careers.ts';
 import type { WorldState } from '../src/sim/types.ts';
 
 const N = 800; // small city keeps the suite fast; the generator and rules are the same
@@ -162,4 +165,43 @@ test('growth: a year of building and moving in fills new homes without overfilli
   assert.ok(moved > 15 && moved < 150, `net arrivals in a year: ${moved}`);
   assert.ok(w.counters.builds - builds0 > 20, 'sites finish');
   assert.ok(w.counters.starts > 0, 'builders start new homes');
+});
+
+// v6: inventions, fights, careers. These fast-forward the daily ticks with everyone at home in the evening, so
+// they check the rules (and determinism) rather than calibrated rates; the rates are checked by full-day probes.
+const eveningAtHome = (w: WorldState) => { for (const p of w.people) if (p.alive) { p.mode = 'at'; p.placeId = p.home; p.activity = 'home'; } };
+
+test('inventions: people at home in the evenings try, some succeed, and the same seed invents the same things', () => {
+  const go = () => {
+    const w = createWorld(11, 3000);
+    for (let d = 0; d < 730; d++) { w.t += DAY; eveningAtHome(w); for (let h = 0; h < 3; h++) sampleFriction(w); progressTick(w); }
+    return w;
+  };
+  const a = go(), b = go(), s = a.progress!;
+  assert.ok(s.tries > s.wins && s.wins > 0, `tries ${s.tries}, wins ${s.wins}`);
+  assert.deepEqual(a.progress!.tech.map(t => t.name), b.progress!.tech.map(t => t.name));
+  for (const t of s.tech.filter(t => t.gen > 0)) assert.ok(a.topics[t.topic], `${t.name} became something people can adopt`);
+});
+
+test('fights: no one under 14 fights, and adults only rarely turn an argument physical', () => {
+  const w = createWorld(3, N);
+  const kid = w.people.find(p => p.age >= 6 && p.age < 14)!, adults = w.people.filter(p => p.age >= 18 && p.age < 40);
+  const bar = w.places.find(p => p.kind === 'bar')!;
+  for (let i = 0; i < 2000; i++) assert.equal(escalate(w, kid, adults[i % adults.length], bar), false);
+  let fights = 0;
+  for (let i = 0; i < 4000; i++) if (escalate(w, adults[i % adults.length], adults[(i * 7 + 1) % adults.length], bar)) fights++;
+  assert.ok(fights < 400, `${fights} of 4000 bar arguments became fights`);
+  assert.equal(w.counters.fights, fights);
+});
+
+test('careers: pay rises on job anniversaries, never falls, and promotions are steps up', () => {
+  const w = createWorld(9, 3000);
+  const before = new Map(w.people.filter(p => p.job).map(p => [p.id, { wage: p.job!.wage, place: p.job!.placeId }]));
+  for (let d = 0; d < 730; d++) { w.t += DAY; careersDaily(w); }
+  assert.ok(w.counters.raises > before.size * 0.8, `raises: ${w.counters.raises}`);
+  for (const p of w.people) {
+    const b = before.get(p.id); if (!b || !p.job) continue;
+    assert.ok(p.job.wage >= b.wage, `${p.first} went from ${b.wage} to ${p.job.wage}`);
+  }
+  assert.ok(w.counters.promotions <= w.counters.raises);
 });

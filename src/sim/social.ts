@@ -1,5 +1,6 @@
 // Encounters: conversations at shared places and on the street, affinity, gossip (topic diffusion),
 // mood contagion, romance → dates → couples, conflicts, and flu transmission.
+import { escalate } from './conflict.ts';
 import { DAY, minuteOfDay } from './calendar.ts';
 import { chance, clamp, gauss, pairHash, pick, rand, range } from './rng.ts';
 import { isOpen, shiftOn } from './brain.ts';
@@ -70,6 +71,7 @@ export function interact(w: WorldState, a: Person, b: Person, intensity = 1) {
     ra.aff = clamp(ra.aff - 0.12, -1, 1); rb.aff = clamp(rb.aff - 0.12, -1, 1);
     a.stress = clamp(a.stress + 0.05); b.stress = clamp(b.stress + 0.05);
     remember(w, a, '😤', `argued with ${b.first}`, -0.3, 1440); remember(w, b, '😤', `argued with ${a.first}`, -0.3, 1440);
+    if (escalate(w, a, b, a.mode === 'at' ? w.places[a.placeId] : null)) return;
     // a family row stays private (a memory, above); the town hears only about friends falling out
     if (!ra.kin && a.household !== b.household && !wasHostile && ra.aff < -0.4 && ra.fam > 0.3 && chance(w.rng, 0.3)) post(w, '😠', `${a.first} ${a.last} & ${b.first} ${b.last} fell out`, -1, a.id);
   }

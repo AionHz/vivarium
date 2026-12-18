@@ -2,6 +2,7 @@ import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROAD_HALF } from '../sim/town.ts';
 import { siteFootprint, siteStage } from '../sim/growth.ts';
+import { foliage } from '../sim/calendar.ts';
 import { makeRng, rand } from '../sim/rng.ts';
 import type { Place, WorldState } from '../sim/types.ts';
 import { buildBuilding, buildingEntrance, buildingFacing, carGeometry, paint, propGeometry, treeGeometry } from './assets.ts';
@@ -245,15 +246,28 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   for (let i=0; i<w.nodes.length-1; i++) {
     const n = w.nodes[i]; prop('hydrant', n.x+7.6,n.z+7.6);
   }
-  const distantPine=new T.MeshLambertMaterial();
-  const detailed:T.InstancedMesh[]=[], simplified:T.InstancedMesh[]=[];
+  const distantPine=new T.MeshLambertMaterial(), distantBare=new T.MeshLambertMaterial({color:0x817668});
+  const detailed:T.InstancedMesh[]=[], simplified:T.InstancedMesh[]=[], canopies:T.InstancedMesh[]=[];
+  // Summer canopy over the bare deciduous frame; season sets its colour and whether it shows (see update).
+  const leaves=new T.MeshLambertMaterial({color:0x5d7f3e,flatShading:true});
+  const canopy=mergeGeometries([
+    new T.IcosahedronGeometry(2.5,0).scale(1,.78,1).translate(0,5.7,0),
+    new T.IcosahedronGeometry(1.7,0).translate(1.2,6.9,-.4),
+    new T.IcosahedronGeometry(1.6,0).translate(-1.1,6.6,.9),
+  ])!;
+  const shade=(m:T.InstancedMesh) => {                    // each crown turns a little differently in autumn
+    const c=new T.Color();
+    for (let i=0;i<m.count;i++) { const h=((i*2654435761)>>>0)/4294967296; m.setColorAt(i,c.setRGB(.86+h*.22,.8+((h*7)%1)*.3,.82+((h*13)%1)*.2)); }
+    m.visible=false; canopies.push(m);
+  };
   for (const [kind, stamps] of props) {
     if (kind==='pine' || kind==='bare') {
       const trees=kind==='pine' ? pineTree : treeGeometry(kind);
       for (const tile of stamps.tiles()) detailed.push(tile.bake(scene,trees,vertex,true));
+      if (kind==='bare') for (const tile of stamps.tiles()) shade(tile.bake(scene,canopy,leaves,true));
       const pine=kind==='pine';
       const crown=pine ? new T.ConeGeometry(2.25,7.7,6).translate(0,4,0) : new T.ConeGeometry(1.45,6,4).translate(0,3.3,0);
-      simplified.push(stamps.bake(scene,crown,pine ? distantPine : new T.MeshLambertMaterial({color:0x817668}),true));
+      simplified.push(stamps.bake(scene,crown,pine ? distantPine : distantBare,true));
     } else {
       const geometry=propGeometry(kind);
       if (kind==='fence' || kind==='mailbox' || kind==='hydrant' || kind==='streetlight') {
@@ -276,12 +290,18 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
     fragmentShader:'varying vec2 v; uniform float power; void main(){float a=max(0.,1.-length(v));gl_FragColor=vec4(1.,.9,.74,a*a*power);}',
   });
   const glows=pools.bake(scene,horizontal(),halo);
-  let lastCover=-1, lastNear:boolean|undefined;
-  return (cover:number, power:number, near:boolean) => {
-    if (lastNear!==near) {
+  let lastCover=-1, lastNear:boolean|undefined, lastLeaf='';
+  const bareTwig=new T.Color(0x817668), summer=new T.Color(0x5d7f3e), spring=new T.Color(0x8fae55), fall=new T.Color(0xc77a2e), brown=new T.Color(0x8a6a45);
+  return (cover:number, power:number, near:boolean, t:number) => {
+    const f=foliage(t), key=`${f.leaves.toFixed(2)}|${f.autumn.toFixed(2)}|${near}`;
+    if (lastNear!==near || key!==lastLeaf) {
       for (const m of detailed) m.visible=near;
       for (const m of simplified) m.visible=!near;
-      lastNear=near;
+      for (const m of canopies) m.visible=near && f.leaves>.3;
+      // fresh light green while leafing out, then summer green, turning orange and browning as leaves fall
+      leaves.color.copy(spring).lerp(summer,Math.max(0,Math.min(1,f.leaves*1.6-.6))).lerp(fall,f.autumn).lerp(brown,f.autumn*(1-f.leaves));
+      distantBare.color.copy(bareTwig).lerp(leaves.color,f.leaves);
+      lastNear=near; lastLeaf=key;
     }
     if (cover!==lastCover) {
       lastCover=cover;
@@ -541,9 +561,9 @@ export function town(scene:T.Scene, w: WorldState) {
     sync,
     residents,
     mood(enabled:boolean) { moodLens.value=enabled; },
-    update(depth:number, power:number,near:boolean) {
+    update(depth:number, power:number,near:boolean,t:number) {
       const cover = 1 - Math.exp(-depth / 3.8);
-      terrain(cover, power,near);
+      terrain(cover, power,near,t);
       amount.value = cover * .8;
       powerUniform.value=power;
       windows.emissiveIntensity=1.8;

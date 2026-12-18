@@ -1,3 +1,4 @@
+import { fmt as fmtFollowers } from '../sim/media.ts';
 import type { Sample, WorldState, Person, FeedItem } from '../sim/types.ts';
 import { COHORTS, cohortSeries } from '../sim/insight.ts';
 import { VENUES } from '../sim/data.ts';
@@ -60,7 +61,8 @@ export function pulse(w:WorldState,shadow:WorldState|null,runs:Run[],compareAt:n
   const reference=shadow?.samples.slice(-145).filter(s=>s.t>=start && s.t>=compareAt)??[];
   const series=base.slice();
   if (w.groups.length>1) series.push(['Affinity','#99dddb',s=>s.crossGroup,true]);
-  for (const topic of w.topics) series.push([topic.name,'#f0c37f',s=>s.topics[topic.id]??0]);
+  const shown=w.topics.slice(-6); // the latest few; the town keeps adding products and places as it grows
+  for (const topic of shown) series.push([topic.name,'#f0c37f',s=>s.topics[topic.id]??0]);
   const split=COHORTS.some(c=>c.key===cohort);
   const icons=markers.length ? `<div class="plot marks"><span></span><div>${markers.map(r=>`<span title="${escape(r.name)} · ${fmtTime(r.at)}" style="left:${Number(x(r.at))/1.2}%">${svg('flag')}</span>`).join('')}</div></div>` : '';
   return icons+series.map(([label,color,value,signed],i)=>{
@@ -87,9 +89,27 @@ export function pulse(w:WorldState,shadow:WorldState|null,runs:Run[],compareAt:n
     const dashed=lines.slice(1).map(l=>`<path stroke-dasharray="3 3" opacity=".74" d="${path(l)}"/>`).join('');
     const dot=Number.isFinite(last)?`<circle cx="${x(main[0].at(-1)!)}" cy="${y(last)}" r="2" fill="currentColor" stroke="none"/>`:'';
     const readout=split && lines.length>1 && (label==='Mood' || label==='Lonely') ? `${num(last,signed)}<small>${num(lines[1][1].at(-1)??NaN,signed)}</small>` : num(last,signed);
-    return `<div class="plot" style="color:${color}"><span title="${escape(label)}">${i>=series.length-w.topics.length?svg('topic'):''}${escape(label)}</span>
+    return `<div class="plot" style="color:${color}"><span title="${escape(label)}">${i>=series.length-shown.length?svg('topic'):''}${escape(label)}</span>
       <svg viewBox="0 0 120 23" preserveAspectRatio="none" aria-hidden="true">${ticks}
       ${dashed}<path d="${path(main)}"/>${dot}</svg>
       <b>${readout}</b></div>`;
+  }).join('')+progressBlock(w);
+}
+
+/** Inventions, firms, fights and creators: the slow-moving story of the town, as a short ledger under the charts. */
+function progressBlock(w:WorldState) {
+  const s=w.progress, m=w.media; if (!s) return '';
+  const inventions=s.tech.filter(t=>t.gen>0);
+  const line=(icon:string,text:string)=>`<div class="place-count">${icon} ${text}</div>`;
+  const latest=inventions.slice(-3).reverse().map(t=>{
+    const tp=w.topics[t.topic]; let n=0; for (const p of w.people) if (tp.adopted[p.id]) n++;
+    const who=w.people[t.by];
+    return line(svg('energy'),`${escape(t.name)} · ${escape(who?`${who.first} ${who.last}`:'')} · ${n} use it${t.firm>=0?' · company':''}`);
   }).join('');
+  const top=m ? [...m.creators.values()].sort((a,b)=>b.followers-a.followers)[0] : undefined;
+  return `<div class="ledger"><div class="stats"><span>Progress</span></div>
+    ${line(svg('energy'),`${inventions.length} inventions · ${s.patents} patents · ${s.firms} companies · ${s.projects.length} projects under way · ${s.tries} tried`)}
+    ${latest}
+    ${line(svg('temper'),`${w.counters.fights} fights (${w.counters.reported} reported) · ${w.counters.args} arguments`)}
+    ${top ? line(svg('social'),`${m!.creators.size} creators · biggest ${escape(top.handle)} (${fmtFollowers(top.followers)}, ${escape(top.niche)}) · ${m!.viral} viral posts`) : ''}</div>`;
 }

@@ -11,7 +11,10 @@ import { fadeTies, finishAppt, friendShare, socialTick, streetTick } from './soc
 import { labourMarket, tryHire } from './interventions.ts';
 import { populate } from './population.ts';
 import { growthTick, seedGrowth } from './growth.ts';
-import { chance, clamp, makeRng, rand, range } from './rng.ts';
+import { DOMAINS, progressTick, sampleFriction, seedProgress } from './progress.ts';
+import { mediaDaily, mediaHourly, seedMedia } from './media.ts';
+import { careersDaily, seedCareers } from './careers.ts';
+import { chance, clamp, makeRng, pairHash, rand, range } from './rng.ts';
 import { buildTown, pointAt } from './town.ts';
 import type { Activity, Need, Person, Place, Sample, WorldState } from './types.ts';
 
@@ -32,13 +35,16 @@ export function createWorld(seed = 20261218, targetPeople = 6000): WorldState {
     places: [], people: [], animals: [], appts: [], topics: [], events: [], groups: [{ id: 0, name: 'Townsfolk', color: 0x9ca3af, icon: '🏘️' }],
     weather: { tempC: -2, cloud: 0.5, snow: 0, rain: 0, snowDepth: 6, wind: 0.3, storm: false }, weatherPlan: [],
     feed: [], samples: [], hist: { n: 0, t: [] },
-    counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, quits: 0, hires: 0, expansions: 0, referrals: 0, introductions: 0, reunions: 0, dates: 0, couples: 0, births: 0, builds: 0, sites: 0, moveIns: 0, starts: 0 },
+    counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, quits: 0, hires: 0, expansions: 0, referrals: 0, introductions: 0, reunions: 0, dates: 0, couples: 0, births: 0, builds: 0, sites: 0, moveIns: 0, starts: 0, args: 0, fights: 0, reported: 0, raises: 0, promotions: 0 },
     bounds: { minX: 0, maxX: 0, minZ: 0, maxZ: 0 }, woods: { x: 0, z: 0, w: 0, d: 0 }, river: { x: 0, w: 0, z0: 0, z1: 0 },
     cityName: '', fields: { x: 0, z: 0, w: 0, d: 0 }, outage: false, outgroupBias: 0.35,
   };
   buildTown(w, rng);
   populate(w, rng, targetPeople);
   seedGrowth(w);
+  seedProgress(w);
+  seedMedia(w);
+  seedCareers(w);
   for (const p of w.people) p.until = w.t + 1 + (p.id % 7); // stagger the first decisions
   step(w);
   return w;
@@ -62,6 +68,9 @@ export function step(w: WorldState) {
   if (t % 60 === 0) hourly(w);
   if (minuteOfDay(t) === 0) daily(w);
   if (minuteOfDay(t) === 10 * 60) growthTick(w);
+  if (minuteOfDay(t) === 21 * 60) progressTick(w);
+  if (minuteOfDay(t) === 19 * 60) mediaDaily(w);
+  if (minuteOfDay(t) === 6 * 60) careersDaily(w);
   if (minuteOfDay(t) === 7 * 60) labourMarket(w); // quits are handed in at the start of a day, not at midnight
   if (minuteOfDay(t) === 14 * 60 + 30 && holiday(t) === 'Christmas') christmasTally(w);
   if (t % 30 === 0) sample(w);
@@ -270,6 +279,8 @@ function meetingResult(w: WorldState, topicId: number, placeId: number) {
 
 function hourly(w: WorldState) {
   const t = w.t;
+  sampleFriction(w);
+  mediaHourly(w);
   for (const tp of w.topics) {
     // mass media / ads reach people independent of their network (Bass "innovation" p)
     if (tp.media > 0) {
@@ -292,8 +303,11 @@ function hourly(w: WorldState) {
         }
         // online products: buy from home once convinced; social proof lowers the bar (threshold model)
         if (tp.placeId >= 0 || !tp.aware[p.id]) continue;
-        const thr = 0.55 - p.traits.O * 0.35 - friendShare(w, p, tp.id) * 0.6;
-        if (tp.att[p.id] > thr && p.money > tp.price * 3 && chance(w.rng, 0.08)) adopt(w, p, tp.id);
+        // cheap tests first (same outcome and random draws): can't afford it, or too sceptical even if every friend had one
+        if (p.money <= tp.price * 3) continue;
+        const base = 0.55 - p.traits.O * 0.35;
+        if (tp.att[p.id] <= base - 0.6) continue;
+        if (tp.att[p.id] > base - friendShare(w, p, tp.id) * 0.6 && chance(w.rng, 0.08)) adopt(w, p, tp.id);
       }
     }
     // rumours and reviews move a place's reputation toward what aware people believe
@@ -410,6 +424,16 @@ export function personThought(w: WorldState, p: Person): string {
   if (N.energy < 0.15 && p.activity !== 'sleep') return 'exhausted';
   if (N.social < 0.2) return 'lonely';
   if (p.stress > 0.7) return 'stressed';
+  if (p.activity === 'home' && p.mode === 'at') {
+    const m = minuteOfDay(w.t), day = Math.floor(w.t / DAY);
+    if (m >= 18 * 60 && m < 23 * 60) {
+      const pr = w.progress?.projects.find((x) => x.who === p.id);
+      if (pr && pairHash(p.id, day, 7) < 0.5) return `working on an idea for ${DOMAINS[pr.domain].toLowerCase()} 🔧`;
+      const c = w.media?.creators.get(p.id);
+      if (c && pairHash(p.id, day, 9) < 0.25) return `filming ${c.niche} for ${c.handle} 🎥`;
+      if (p.age >= 6) return pairHash(p.id, day, 11) < 0.475 ? 'watching a stream 📺' : 'watching TV 📺'; // Nielsen: streaming 47.5% of TV time
+    }
+  }
   return ACT_THOUGHT[p.activity] ?? p.activity;
 }
 

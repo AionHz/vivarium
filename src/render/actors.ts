@@ -132,6 +132,21 @@ function walkBetween(pos:Pose, fromX:number, fromZ:number, toX:number, toZ:numbe
 }
 
 // Follow the polyline through corners even when a car covers several blocks per tick.
+export function followPolyline(path:number[], remaining:number, pos:Vec2 & {heading:number}) {
+  for (let i=0;i+3<path.length;i+=2) {
+    const x=path[i],z=path[i+1], dx=path[i+2]-x,dz=path[i+3]-z;
+    const len=Math.sqrt(dx*dx+dz*dz);
+    if (len>0 && (remaining<len || i+4===path.length)) {
+      const fraction=Math.min(1,remaining/len);
+      pos.x=x+dx*fraction; pos.z=z+dz*fraction;
+      pos.heading=Math.atan2(dx,dz);
+      return true;
+    }
+    remaining-=len;
+  }
+  return false;
+}
+
 function travel(pos:Pose,p:Person,alpha:number,driving:boolean) {
   const path=p.mode==='travel' ? p.path : pos.path;
   pos.heading=p.heading;
@@ -154,18 +169,18 @@ function travel(pos:Pose,p:Person,alpha:number,driving:boolean) {
     const b=T.MathUtils.clamp(end,pos.laneStart,pos.laneEnd);
     remaining=a+(b-a)*alpha;
   }
-  for (let i=0;i+3<path.length;i+=2) {
-    const x=path[i],z=path[i+1], dx=path[i+2]-x,dz=path[i+3]-z;
-    const len=Math.sqrt(dx*dx+dz*dz);
-    if (len>0 && (remaining<len || i+4===path.length)) {
-      const fraction=Math.min(1,remaining/len);
-      pos.x=x+dx*fraction; pos.z=z+dz*fraction;
-      pos.heading=Math.atan2(dx,dz);
-      return;
-    }
-    remaining-=len;
-  }
-  move(pos,p,alpha);
+  if (!followPolyline(path,remaining,pos)) move(pos,p,alpha);
+}
+
+export function vehiclePaint() {
+  const material=new T.MeshLambertMaterial({vertexColors:true,emissive:0xffffff,emissiveIntensity:0});
+  material.onBeforeCompile=shader=>{
+    shader.vertexShader='attribute vec3 lampColor; varying vec3 vLamp;\n'+
+      shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvLamp=lampColor;');
+    shader.fragmentShader='varying vec3 vLamp;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLamp;');
+  };
+  return material;
 }
 
 export function actors(scene:T.Scene,w:WorldState) {
@@ -173,13 +188,7 @@ export function actors(scene:T.Scene,w:WorldState) {
   const geo=personGeometry(), walking=walkingMaterial();
   const body=new Crowd(scene,geo.body,capacity,walking), head=new Crowd(scene,geo.head,capacity,walking);
   const contact=contactShadows(scene,capacity);
-  const carPaint=new T.MeshLambertMaterial({vertexColors:true,emissive:0xffffff,emissiveIntensity:0});
-  carPaint.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute vec3 lampColor; varying vec3 vLamp;\n'+
-      shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvLamp=lampColor;');
-    shader.fragmentShader='varying vec3 vLamp;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLamp;');
-  };
+  const carPaint=vehiclePaint();
   const cars=new Crowd(scene,carGeometry(),capacity,carPaint);
   const wildlife=new Map<AnimalKind,Crowd>();
   const poses:Pose[]=[], animals:Pose[]=[];

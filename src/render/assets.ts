@@ -412,11 +412,98 @@ export function carGeometry(): THREE.BufferGeometry {
       p.rod(silver,[s*.98,.35,t*1.41],[s*1,.35,t*1.41],.18,.18,6);
     }
   }
+  return litVehicle(p,lenses);
+}
+
+function litVehicle(p:Batch,lenses:Set<THREE.BufferGeometry>) {
   for(const part of p.parts) {
     const emission=lenses.has(part) ? part.attributes.color.clone() :
       new THREE.BufferAttribute(new Float32Array(part.attributes.position.count*3),3);
     part.setAttribute('lampColor',emission);
   }
+  return p.finish();
+}
+
+/** Trucks face +Z. Lengths are 7.4 m for the box truck and 17.4 m for the semi. */
+export function truckGeometry(semi:boolean):THREE.BufferGeometry {
+  const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
+  const front=semi ? 8.7 : 3.7, length=2*front;
+  const cargo=semi ? 13.3 : 4.8, cab=semi ? 3.28 : 2.2;
+  const roof=semi ? 3.99 : 3.43;
+  const cargoZ=-front+cargo/2, cabZ=front-cab/2;
+  p.box(0x373d41,0,.68,0,1.72,.31,length-.3);
+  p.box(semi ? 0xd0d4d8 : 0xece8dd,0,(roof+1.08)/2,cargoZ,2.46,roof-1.08,cargo);
+  p.box(0xb6bec2,0,1.16,cargoZ,2.5,.16,cargo+.03);
+  p.box(semi ? 0x8a4941 : 0xdbdbd4,0,1.52,cabZ,2.25,1.55,cab);
+  p.box(0x3b515f,0,2.37,cabZ+.02,2.15,.66,cab-.09);
+  p.box(semi ? 0x8a4941 : 0xdbdbd4,0,2.74,cabZ-.07,2.25,.13,cab-.03);
+  if(semi) p.box(0x8a4941,0,2.94,cabZ-1.05,2.23,.45,1.17);
+  p.box(0x44525c,0,1.53,front+.008,1.15,.57,.04);
+  p.box(silver,0,.85,front,2.28,.22,.13);
+  p.box(silver,0,.87,-front,2.38,.13,.13);
+  p.box(0xa5aaac,0,2.17,-front-.01,.037,1.95,.025);
+  const axles=semi ? [front-.82,front-3.7,front-4.88,-front+1.25,-front+2.45] : [front-.84,-front+1.14];
+  for(const side of signs) {
+    for(const z of axles) {
+      p.rod(0x25292d,[side*.89,.49,z],[side*1.24,.49,z],.49,.49,8);
+      p.rod(0x69747b,[side*1.24,.49,z],[side*1.26,.49,z],.22,.22,6);
+    }
+    p.box(cream,side*.84,1.17,front+.03,.39,.24,.06);
+    lenses.add(p.parts.at(-1)!);
+    p.box(red,side*1.02,1.04,-front-.05,.26,.19,.06);
+    lenses.add(p.parts.at(-1)!);
+    p.box(0x636f76,side*1.2,2.28,front-.43,.18,.28,.21);
+  }
+  return litVehicle(p,lenses);
+}
+
+export type AircraftKind='jet'|'turboprop'|'cessna';
+export function aircraftGeometry(kind:AircraftKind):THREE.BufferGeometry {
+  const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
+  const jet=kind==='jet', small=kind==='cessna';
+  const [length,span,radius]=jet ? [31,28,1.38] : small ? [8.3,11,.61] : [26,27,1.32];
+  const wingY=jet ? -.35 : radius*.79, wingZ=length*.03;
+  p.rod(0xe8edf0,[0,0,-length*.32],[0,0,length*.37],radius,radius,10);
+  p.rod(0xe8edf0,[0,0,-length*.49],[0,0,-length*.32],.16,radius,8);
+  p.oval(0xe8edf0,0,0,length*.365,radius*2,radius*2,length*.27);
+  p.box(0x394c60,0,radius*.62,length*.408,radius*1.51,.2,length*.085,.30);
+  const tailHeight=small ? 1.6 : jet ? 4.1 : 3.1;
+  p.box(0x437188,0,tailHeight*.51,-length*.37,.22,tailHeight,length*.15,-.32);
+  p.box(0xd4dfe2,0,jet ? tailHeight*.78 : .42,-length*.42,span*.31,.21,length*.105);
+  for(const side of signs) {
+    const sweep=jet ? -side*.29 : -side*.065;
+    p.box(0xe3eaeb,side*span*.25,wingY,wingZ-(jet ? 1.7 : .18),span*.52,
+      small ? .15 : .34,length*(jet ? .137 : .146),0,sweep);
+    if(!small) {
+      const engineX=side*span*(jet ? .20 : .16), engineY=wingY-.67;
+      p.rod(0xd0dce0,[engineX,engineY,wingZ-1.8],[engineX,engineY,wingZ+1.4],.64,.79,8);
+      p.rod(0x333e45,[engineX,engineY,wingZ+1.4],[engineX,engineY,wingZ+1.47],.55,.55,8);
+      if(!jet) p.box(0x465660,engineX,engineY,wingZ+1.57,.18,3.35,.13,0,0,side*.6);
+      p.box(0x526778,side*radius*.98,radius*.16,length*.035,.13,.29,length*.49);
+    } else {
+      p.box(0x40586a,side*.53,.25,.88,.2,.49,1.48);
+      p.rod(0xcdd6d6,[side*.41,-.43,-.21],[side*3.35,wingY,.06],.065,.065,5);
+    }
+    const light=small ? 1.2 : 1.9;
+    p.oval(side>0 ? 0xff3340 : 0x40ffa4,side*span*.485,wingY,wingZ-(jet ? 3.6 : .18),light,light,light);
+    lenses.add(p.parts.at(-1)!);
+  }
+  if(small) p.box(0x465660,0,0,length*.50,1.85,.12,.1,0,0,.6);
+  p.oval(white,0,.22,-length*.51,1.25,1.25,1.25);
+  lenses.add(p.parts.at(-1)!);
+  return litVehicle(p,lenses);
+}
+
+/** Open 6 m runabout. Origin at the waterline, bow along +Z. */
+export function boatGeometry():THREE.BufferGeometry {
+  const p=new Batch();
+  const hull=new THREE.Shape().moveTo(0,-3.15).lineTo(-.96,-1.65).lineTo(-1.13,.35)
+    .lineTo(-1.04,2.83).lineTo(1.04,2.83).lineTo(1.13,.35).lineTo(.96,-1.65).closePath();
+  p.add(new THREE.ExtrudeGeometry(hull,{depth:.47,bevelEnabled:false}).rotateX(-Math.PI/2),0xe8e5dd,0,-.09,0);
+  p.box(0x417784,0,.37,-.69,1.76,.09,3.5);
+  for(const z of [-1.41,.58]) p.box(0xcdb18c,0,.56,z,1.58,.31,.45);
+  p.box(0x547783,0,.72,1.05,1.75,.43,.08,-.24);
+  p.box(0x354759,0,.38,-2.96,.56,.76,.34);
   return p.finish();
 }
 

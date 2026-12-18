@@ -12,6 +12,7 @@ import { buildPlace, freeDwellings, openings } from './interventions.ts';
 import { post, remember } from './mind.ts';
 import { makeHousehold, makeJob } from './population.ts';
 import { chance, int, range, rand, weighted, type Rng } from './rng.ts';
+import { founderStarts } from './progress.ts';
 import { buildOnLot } from './town.ts';
 import type { Place, PlaceKind, WorldState } from './types.ts';
 
@@ -55,9 +56,9 @@ function pickLot(w: WorldState, ok: (p: Place) => boolean): Place | undefined {
 }
 
 /** `done` backdates the start so a seeded site is that fraction of the way through its own build time. */
-function startSite(w: WorldState, lot: Place, kind: PlaceKind, done = 0, announce = true) {
+export function startSite(w: WorldState, lot: Place, kind: PlaceKind, done = 0, announce = true, name?: string, founder?: number) {
   const dur = (BUILD[kind] ?? FIT_OUT) * range(w.rng, 0.8, 1.25), t0 = w.t - done * dur;
-  lot.site = { kind, t0, t1: t0 + dur, floors: kind === 'apartment' ? int(w.rng, 3, 4) : kind === 'house' ? int(w.rng, 1, 2) : undefined };
+  lot.site = { kind, t0, t1: t0 + dur, floors: kind === 'apartment' ? int(w.rng, 3, 4) : kind === 'house' ? int(w.rng, 1, 2) : undefined, name, founder };
   w.counters.sites++; w.counters.starts++;
   const what = kind === 'house' ? 'a new house' : kind === 'apartment' ? 'an apartment building' : `a new ${VENUES[kind].label.toLowerCase()}`;
   if (announce) post(w, '🏗️', `Work starts on ${what} · ${lot.name.replace('Lot · ', '')}`, 0, undefined, lot.id);
@@ -92,7 +93,7 @@ export function growthTick(w: WorldState) {
       if (kind === 'house' || kind === 'apartment') {
         buildOnLot(w, lot, kind, kind === 'house' ? lot.name.replace('Lot · ', '') : `${w.roads[lot.seg].name.split(' ')[0]} Flats`, floors);
         post(w, '🏠', kind === 'house' ? `New house finished: ${lot.name} (for sale)` : `${lot.name} finished: ${lot.units} apartments to rent`, 1, undefined, lot.id);
-      } else buildPlace(w, lot.id, kind);
+      } else { const pl = buildPlace(w, lot.id, kind, s.name); if (s.founder !== undefined) founderStarts(w, pl, s.founder); }
       changed = true;
     } else changed ||= siteStage(lot, w.t) !== siteStage(lot, w.t - DAY);
   }
