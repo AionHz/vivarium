@@ -81,13 +81,17 @@ function grain(material:T.MeshLambertMaterial, strength:number) {
   return material;
 }
 
+// The river runs along z; ripples drift downstream in real seconds so the water moves even while the sim is paused.
+const flow={value:0};
 function riverMaterial() {
   const material=new T.MeshStandardMaterial({roughness:.24,metalness:.12});
   material.onBeforeCompile=shader=>{
+    shader.uniforms.flow=flow;
     shader.vertexShader='varying vec2 surface;\n'+shader.vertexShader.replace('#include <begin_vertex>',worldSurface);
-    shader.fragmentShader='varying vec2 surface;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`
+    shader.fragmentShader='varying vec2 surface;\nuniform float flow;\n'+shader.fragmentShader.replace('#include <normal_fragment_maps>',`
       #include <normal_fragment_maps>
-      vec2 ripples=vec2(sin(surface.y*.49+sin(surface.x*.11)),sin(surface.y*1.03+surface.x*.35));
+      float y=surface.y-flow*1.6;
+      vec2 ripples=vec2(sin(y*.49+sin(surface.x*.11+flow*.3)),sin(y*1.03+surface.x*.35))+.45*vec2(sin(surface.x*.8+y*.23-flow*.9),sin(y*2.1-flow*1.7));
       normal=normalize(normal+vec3(ripples*.052,0.));
     `).replace('#include <opaque_fragment>',`
       vec3 viewDirection=isOrthographic ? vec3(0.,0.,1.) : normalize(vViewPosition);
@@ -111,7 +115,7 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   const rails=new Stamps(), banks=new Stamps(), water=new Stamps();
   const river=w.river, riverLength=river.z1-river.z0;
   const middle=(river.z0+river.z1)/2;
-  water.add(river.x,middle,river.w,riverLength+5000,.029,0x4a92ac);
+  water.add(river.x,middle,river.w,riverLength+5000,.029,0x4b8795);
   for (const side of [-1,1]) {
     banks.add(river.x+side*(river.w/2+1),middle,2,riverLength+5000,.036,0x9aa9a9);
     for (let z=river.z0;z<river.z1;z+=5+random()*9) {
@@ -288,7 +292,8 @@ function landscape(scene: T.Scene, w: WorldState, pineTree:T.BufferGeometry, dri
   }
   rails.bake(scene,new T.BoxGeometry(),new T.MeshLambertMaterial(),true);
   banks.bake(scene,horizontal(),new T.MeshLambertMaterial());
-  water.bake(scene,horizontal(),riverMaterial());
+  const river3=water.bake(scene,horizontal(),riverMaterial());
+  river3.onBeforeRender=()=>{ flow.value=performance.now()/1000%1e4; };
   paths.bake(scene, horizontal(), grain(new T.MeshLambertMaterial({color:0xc6c3b8}),.18));
   roads.bake(scene, horizontal(), grain(new T.MeshLambertMaterial(),.20));
   furrows.bake(scene,horizontal(),field);
