@@ -185,7 +185,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   const SIGNAL = [0x3dff8f, 0xffc23d, 0xff4a3d];
 
   // ---------------------------------------------------------------- sidewalk crowds: walkers on every block within reach
-  type Walker = { s0: number; v: number; side: number; seen: number; body: number; skin: number; scale: number };
+  type Walker = { s0: number; v: number; side: number; seen: number; body: number; skin: number; scale: number; shown?: boolean };
   const sidewalks = paths.map(k => ({ k, walkers: [] as Walker[], active: false,
     box: k.pts.reduce((b, p) => [Math.min(b[0], p.x), Math.max(b[1], p.x), Math.min(b[2], p.z), Math.max(b[3], p.z)], [Infinity, -Infinity, Infinity, -Infinity]) }));
   const PEAK_WALK = 1 / 2.4;                                    // walkers per metre of sidewalk, each side, Midtown at lunch
@@ -193,7 +193,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
     const k = sw.k, path = k.cls >= 4, n = Math.round(k.L * PEAK_WALK * (path ? Math.max(1, k.width / 4) : 2));
     sw.walkers = Array.from({ length: n }, (_, j) => {
       const h = hash(seed * 7.13 + j);
-      return { s0: hash(seed + j * 1.37) * k.L, v: (h < .5 ? -1 : 1) * (1.15 + hash(j * 3.1 + seed) * .45),
+      return { s0: hash(seed + j * 1.37) * k.L * 2, v: (h < .5 ? -1 : 1) * (1.15 + hash(j * 3.1 + seed) * .45),
         side: path ? (hash(j * 5.7 + seed) - .5) * Math.max(1, k.width - 1) : (hash(j * 9.1 + seed) < .5 ? -1 : 1) * (k.width / 2 + 1.2 + hash(j * 2.3) * 1.6),
         seen: hash(j * 11.3 + seed * 1.9), body: CLOTHES[Math.floor(hash(j * 13.7 + seed) * CLOTHES.length)],
         skin: SKIN[Math.floor(hash(j * 17.9 + seed) * SKIN.length)], scale: .92 + hash(j * 19.3 + seed) * .16 };
@@ -201,7 +201,9 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   }
 
   // ---------------------------------------------------------------- traffic
-  let clock = 0, lastScan = -1;
+  let clock = 0, lastScan = -1, fx = 0, fz = 0, hidden = 120;
+  /** far enough from the viewer that a car or walker can come or go without being seen popping in */
+  const unseen = (x: number, z: number) => (x - fx) ** 2 + (z - fz) ** 2 > hidden * hidden;
   const near = (b: { minX: number; maxX: number; minZ: number; maxZ: number }, x: number, z: number, R: number) =>
     Math.max(b.minX - x, 0, x - b.maxX) ** 2 + Math.max(b.minZ - z, 0, z - b.maxZ) ** 2 < R * R;
   const hourShare = (table: number[], t: number) => {
@@ -213,7 +215,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
     const r = Math.random(), taxi = .14 + .3 * act;
     const kind = lane.bus && r < .05 ? Kind.Bus : r < .05 + .12 ? Kind.Truck : r < .17 + taxi ? Kind.Taxi : Kind.Car;
     return { u, v, lat: lane.off, kind, hex: kind === Kind.Taxi ? 0xf6b21b : kind === Kind.Bus || kind === Kind.Truck ? 0xffffff : PAINT[Math.floor(Math.random() * PAINT.length)],
-      fade: 0, leaving: false, stop: 0 };
+      fade: 1, leaving: false, stop: 0 };
   };
   const target = (lane: Lane, u: number, share: number) => {     // cars per metre of this lane
     const k = roads[lane.way];
@@ -226,12 +228,12 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
     for (let u0 = 0; u0 < lane.L; u0 += BIN) {
       const u1 = Math.min(lane.L, u0 + BIN), inBin = lane.cars.filter(c => !c.leaving && c.u >= u0 && c.u < u1);
       const [want, act] = target(lane, (u0 + u1) / 2, share), goal = want * (u1 - u0);
-      if (inBin.length < goal - .5 && Math.random() < .5) {          // pull in from the curb or a garage, in a free gap
-        const u = u0 + Math.random() * (u1 - u0);
-        if (lane.cars.every(c => Math.abs(c.u - u) > 14)) {
-          const ahead = lane.cars.filter(c => c.u > u).pop();
-          lane.cars.push(newCar(lane, u, ahead ? Math.min(ahead.v, lane.v0 * .6) : lane.v0 * .6, act));
-          lane.cars.sort((a, b) => b.u - a.u);
+      if (inBin.length < goal - .5 && Math.random() < .5) {          // turn in from the cross street, out of the viewer's sight
+        const k = roads[lane.way];
+        at(k, lane.dir > 0 ? 0 : k.L, 0, P);
+        const last = lane.cars[lane.cars.length - 1];
+        if ((!last || last.u > 14) && unseen(P.x, P.z)) {
+          lane.cars.push(newCar(lane, 0, last ? Math.min(last.v, lane.v0 * .6) : lane.v0 * .6, act));
         }
       } else if (inBin.length > goal * 1.6 + 1) inBin[Math.floor(Math.random() * inBin.length)].leaving = true;
     }
@@ -254,11 +256,12 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
       c.v = Math.max(0, c.v + Math.max(-8, acc) * dt);
       c.u += c.v * dt;
       c.lat += (lane.off - c.lat) * Math.min(1, dt * 1.5);
-      c.fade = c.leaving ? c.fade - dt : Math.min(1, c.fade + dt);
     }
     // cars past the end carry on into the next block, or leave the map
     while (cars.length && cars[0].u > lane.L) {
       const c = cars.shift()!;
+      at(roads[lane.way], lane.dir > 0 ? roads[lane.way].L : 0, 0, P);
+      if (c.leaving && unseen(P.x, P.z)) continue;                // turns off out of sight; near you it drives on
       const options = lane.next.filter(j => lanes[j].active);
       if (!options.length) continue;
       const to = lanes[options[Math.floor(Math.random() * options.length)]];
@@ -266,7 +269,6 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
       if (to.cars.length && to.cars[to.cars.length - 1].u < c.u + 8) continue;
       to.cars.push(c);
     }
-    for (let i = cars.length - 1; i >= 0; i--) if (cars[i].leaving && cars[i].fade <= 0) cars.splice(i, 1);
   }
 
   return {
@@ -277,6 +279,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
     draw(alpha: number, dt: number, focus: T.Vector3, radius: number) {
       const t = w.t + alpha;
       clock += Math.min(.1, dt);
+      fx = focus.x; fz = focus.z; hidden = Math.min(radius * .9, 120);
       const show = radius < 2600;
       const R = Math.min(radius * 1.15, 1100), RW = Math.min(radius * 1.15, 650);
       const drive$ = hourShare(DRIVE, t), walk$ = hourShare(WALK, t) * (w.weather.rain > .3 ? .6 : 1);
@@ -323,8 +326,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
         for (const c of lane.cars) {
           if (c.u < -2 || c.u > lane.L + 2) continue;
           at(k, lane.dir > 0 ? c.u : k.L - c.u, lane.dir * c.lat, P);
-          const s = Math.max(.01, T.MathUtils.smoothstep(c.fade, 0, 1));
-          fleets[c.kind].put(P.x, P.y, P.z, Math.atan2(P.dx * lane.dir, P.dz * lane.dir), s, c.hex);
+          fleets[c.kind].put(P.x, P.y, P.z, Math.atan2(P.dx * lane.dir, P.dz * lane.dir), 1, c.hex);
         }
         if (lane.curb) for (const st of lane.stops) {
           if (!near({ minX: st.x, maxX: st.x, minZ: st.z, maxZ: st.z }, focus.x, focus.z, RW)) continue;
@@ -338,16 +340,24 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
         const k = sw.k;
         for (let j = 0; j < sw.walkers.length; j++) {
           const p = sw.walkers[j];
-          let s = (p.s0 + p.v * clock) % k.L; if (s < 0) s += k.L;
-          const end = Math.min(s, k.L - s);
-          if (end < 1) continue;
-          at(k, s, p.side, P);
-          const out = (.06 + .94 * input.activity(P.x, P.z)) * walk$;
-          const vis = T.MathUtils.smoothstep(out - p.seen, 0, .06) * Math.min(1, end / 6);
-          if (vis < .05) continue;
-          const angle = Math.atan2(P.dx * Math.sign(p.v), P.dz * Math.sign(p.v)), sc = p.scale * vis;
-          bodies.put(P.x, P.y, P.z, angle, sc, p.body, sc, s * 1.25);
-          heads.put(P.x, P.y, P.z, angle, sc, p.skin, sc, s * 1.25);
+          // up one side of the street, across at the crosswalk, back down the other side, across again (park
+          // paths just turn round): nobody vanishes into the pavement at the end of the block
+          const c = k.cls >= 4 ? 0 : 2 * Math.abs(p.side), loop = 2 * (k.L + c);
+          const q = ((p.s0 + Math.abs(p.v) * clock) % loop + loop) % loop;
+          let s = q, side = p.side, dir = 1;
+          if (q >= k.L && q < k.L + c) { s = k.L; side = p.side * (1 - 2 * (q - k.L) / c); dir = 0; }
+          else if (q >= k.L + c && q < 2 * k.L + c) { s = 2 * k.L + c - q; side = -p.side; dir = -1; }
+          else if (q >= 2 * k.L + c) { s = 0; side = -p.side * (1 - 2 * (q - 2 * k.L - c) / c); dir = 0; }
+          if (p.v < 0) { s = k.L - s; dir = -dir; }
+          at(k, s, side, P);
+          // whether they're out depends on the block and the hour; that only changes where you can't see it happen
+          const out = (.06 + .94 * input.activity(P.x, P.z)) * walk$ > p.seen;
+          if (p.shown === undefined || (out !== p.shown && unseen(P.x, P.z))) p.shown = out;
+          if (!p.shown) continue;
+          const cross = Math.sign(p.side) * (q < 2 * k.L + c ? -1 : 1) * (p.v < 0 ? -1 : 1);
+          const angle = dir ? Math.atan2(P.dx * dir, P.dz * dir) : Math.atan2(-P.dz * cross, P.dx * cross), sc = p.scale;
+          bodies.put(P.x, P.y, P.z, angle, sc, p.body, sc, q * 1.25);
+          heads.put(P.x, P.y, P.z, angle, sc, p.skin, sc, q * 1.25);
         }
       }
       // Staten Island Ferry: every 30 minutes each way (every 15 at rush hour), 25 minutes across
