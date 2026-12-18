@@ -165,6 +165,7 @@ The scenario script reports paired differences across seeds with two-sided Stude
 - After dark, ground colours fade towards grey-blue (night vision relies on rods, which can't see colour).
 - Weather you can see: trees bend and sway with the simulated wind (hard in storms). Part-cloudy days drop drifting cloud shadows on the ground (none when clear or fully overcast). Roads darken while wet and dry over about 3 sim hours. The river runs downstream and roughens with wind. **Programmed:** sway size, shadow pattern, drying time.
 - Chimney smoke shows heating: an occupied home vents when it's below 13 °C (55 °F) outside, more the colder it gets. US heating-degree-days use a 65 °F base, but furnaces in practice switch on somewhat below that, so 55 °F is **programmed**. Factory stacks steam while anyone is working there.
+- Fireworks: the town show fires from the park nearest the town hall on July 4 from 9:30 to 10 PM (US municipal shows usually start around dusk, roughly 9–9:30 PM in early July), and there's a short burst at New Year's midnight. Shells burst 130–190 m up and 40–60 m wide, about the size of 3-inch consumer-display shells. A storm cancels the show. The show is visual only and the sim never sees it. Timing and sizes are **programmed**.
 
 
 ```ts

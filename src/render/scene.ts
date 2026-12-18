@@ -8,6 +8,7 @@ import { actors, type Mode, type Selection } from './actors.ts';
 import { town } from './town.ts';
 import { traffic } from './traffic.ts';
 import { precipitation } from './weather.ts';
+import { fireworks } from './fireworks.ts';
 
 export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>void) {
   const {minX,maxX,minZ,maxZ}=w.bounds;
@@ -40,7 +41,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     value.copy(goal).addScaledVector(delta.add(change),decay);
     velocity.addScaledVector(change,-frequency).multiplyScalar(decay);
   }
-  const landscape=town(scene,w), crowd=actors(scene,w), vehicles=traffic(scene,w), weather=precipitation(scene);
+  const landscape=town(scene,w), crowd=actors(scene,w), vehicles=traffic(scene,w), weather=precipitation(scene), show=fireworks(scene,w);
   const hemi=new T.HemisphereLight(0xd7eaff,0x9d8f85), key=new T.DirectionalLight();
   key.castShadow=true; key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{near:10,far:span*3});
@@ -53,7 +54,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   const moon=new T.Color(0x9bb9ff), warm=new T.Color(0xffa86b), ambient=new T.Color(0xd9ebff), groundDay=new T.Color(0xaf9e8c);
   const direction=new T.Vector3();
   let lastTime=-1, lastShadow=-1, places=w.places.length, builds=w.counters.builds, sites=w.counters.sites, near=false;
-  let shadowExtent=0, lights=0, dark=0, daylight=1;
+  let shadowExtent=0, lights=0, dark=0, daylight=1, hemiBase=1;
   function illuminate() {
     const s=sun(w.t), day=T.MathUtils.smoothstep(s.elev,-9,14);
     const dusk=Math.exp(-Math.pow((s.elev-1.5)/7,2)), cloud=w.weather.cloud;
@@ -67,7 +68,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     key.intensity=(.11+2.27*day+dusk*.58)*(1-cloud*.55);
     hemi.color.setHex(0xa7bbdf).lerp(ambient,day);
     hemi.groundColor.setHex(0x8592a8).lerp(groundDay,day);
-    hemi.intensity=.83+day*(.74+cloud*.38);
+    hemi.intensity=hemiBase=.83+day*(.74+cloud*.38);
     direction.set(Math.sin(s.az),Math.max(.24,Math.tan(s.elev*Math.PI/180)),Math.cos(s.az)).multiplyScalar(span*1.05);
   }
   function shadow() {
@@ -262,6 +263,8 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
         target.add(offset); input.position.add(offset);
       }
       landscape.weather(w.weather,dt,w.t,daylight,camera.zoom*renderer.getPixelRatio());
+      const burst=show(dt,camera.zoom*renderer.getPixelRatio());
+      hemi.intensity=hemiBase+burst*.5*dark;
       weather(w.weather,dt,focusPoint,Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
       renderer.render(scene,camera);
     },
