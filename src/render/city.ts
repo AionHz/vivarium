@@ -89,7 +89,8 @@ function flat(s: Soup, rings: Ring[], y: Height, col: T.Color, kind = 0, n = UP)
   }
 }
 /** Vertical walls around each ring from y0 to y1, facing out of the solid. u runs along the wall in metres. */
-function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, style: number, seed: number) {
+function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, style: number, seed: number, inward = false,
+  edgeStyle?: (mx: number, mz: number, nx: number, nz: number) => number) {
   rings.forEach((r, k) => {
     const ccw = area(r) > 0;
     let u = 0;
@@ -98,12 +99,13 @@ function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, sty
       if (L < .01) continue;
       // outward is to the right of travel for a counter-clockwise outer ring; holes face into the courtyard
       let nx = dz / L, nz = -dx / L;
-      if (ccw !== (k === 0)) { nx = -nx; nz = -nz; }
+      if ((ccw !== (k === 0)) !== inward) { nx = -nx; nz = -nz; }
       const u0 = Math.round(u / 1.3) * 1.3;   // start each wall on a whole bay so windows don't straddle corners
       // the shader gets the wall's top too (whole metres + the seed's fraction) to draw cornices
       const f2 = Math.max(0, Math.floor(Math.min(at(y1, a), at(y1, b)))) + Math.min(seed, .999);
-      const a0 = s.vert(a.x, y0, a.y, nx, 0, nz, col, u0, style, f2), b0 = s.vert(b.x, y0, b.y, nx, 0, nz, col, u0 + L, style, f2);
-      const b1 = s.vert(b.x, at(y1, b), b.y, nx, 0, nz, col, u0 + L, style, f2), a1 = s.vert(a.x, at(y1, a), a.y, nx, 0, nz, col, u0, style, f2);
+      const st = edgeStyle ? edgeStyle((a.x + b.x) / 2, (a.y + b.y) / 2, nx, nz) : style;
+      const a0 = s.vert(a.x, y0, a.y, nx, 0, nz, col, u0, st, f2), b0 = s.vert(b.x, y0, b.y, nx, 0, nz, col, u0 + L, st, f2);
+      const b1 = s.vert(b.x, at(y1, b), b.y, nx, 0, nz, col, u0 + L, st, f2), a1 = s.vert(a.x, at(y1, a), a.y, nx, 0, nz, col, u0, st, f2);
       // the triangle a0,b0,b1 faces (-dz,dx); flip it when outward is the other way
       if (-dz * nx + dx * nz > 0) s.i.push(a0, b0, b1, a0, b1, a1); else s.i.push(a0, b1, b0, a0, a1, b1);
       u += L;
@@ -159,14 +161,16 @@ function skillion(ring: Ring, top: number, rise: number, bearing: number): [(x: 
 // palettes per facade style (see style_of in scripts/map/manhattan.py)
 const WALL = [
   [0x8a4b3a, 0x9c5a43, 0x7a4436, 0xa8735a, 0x8f6a55, 0x9a7b66],   // brick tenement / walk-up
-  [0x6d8796, 0x5b7486, 0x7e98a5, 0x4f6676, 0x8aa1ad],             // glass curtain wall
+  [0x5f7a8a, 0x4e6677, 0x6f8996, 0x445a69, 0x7a929e, 0x55706b],   // glass curtain wall (blue, grey, green-tint)
   [0xc9b99b, 0xbfae90, 0xd4c7ad, 0xb3a58c, 0xa89a82],             // pre-war limestone
   [0xb9b6ae, 0xa7a49c, 0xcac7bf, 0x9c9a94, 0xd2cdc2],             // modern concrete
   [0x8d7f6c, 0x9a8a75, 0x7c7568, 0x86705e],                       // loft / industrial
   [0x6e4a3a, 0x7b5442, 0x8e5f48, 0xa07a63, 0x9a8070, 0x6b5546],   // brownstone / rowhouse
   [0xd6cfbf, 0xc8c0ae, 0xbdb6a6, 0xcfc4ad],                       // civic stone
 ];
-const ROOF = [0x7c7a76, 0x8a8782, 0x6f6d69, 0x96928b, 0x5f5f60];
+// flat roofs from above: black tar and grey membrane, plus the white and silver "cool roof" coatings (NYC CoolRoofs) that
+// now cover a good share of them
+const ROOF = [0x47474a, 0x55524f, 0x6f6d69, 0x7c7a76, 0x8a8782, 0x5f5f60, 0xb9bab6, 0xd6d6d1];
 const GREEN: Record<string, number> = { park: 0x7fa463, garden: 0x86aa66, play: 0xb9a688, pitch: 0x6fa55a, grass: 0x8db06c, wood: 0x5d8a4c, sand: 0xd9cba3, pier: 0x9b968e, track: 0xa8634f };
 const ROAD = [0x8c8b88, 0x6e7177, 0x62666c, 0x56595f, 0xb8b0a2, 0xc2b79f];   // service, local, arterial, motorway, plaza, path
 const ROAD_Y = [.1, .11, .13, .15, .09, .08];
@@ -196,7 +200,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const [lat0, lon0] = map.origin, kx = 111320 * Math.cos(lat0 * Math.PI / 180);
   land.push([NEW_JERSEY.map(([la, lo]) => new T.Vector2((lo - lon0) * kx, -(la - lat0) * 111034))]);
   for (const rings of land) {
-    flat(ground, rings, 0, col.setHex(rings === land[land.length - 1] ? 0xaaab9e : 0xb3ada2), 0);
+    flat(ground, rings, 0, col.setHex(rings === land[land.length - 1] ? 0xaaab9e : 0xb2b0aa), 0);
     walls(edge, rings, -2.2, 0, col.setHex(0x8b8780), 7, 0);
   }
   const green = new Soup();
@@ -212,9 +216,17 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const groundMaterial = new T.MeshLambertMaterial({ vertexColors: true });
   groundMaterial.onBeforeCompile = shader => {
     shader.uniforms.cover = cover; shader.uniforms.season = season;
-    shader.vertexShader = 'attribute vec3 facade; varying float soft;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nsoft=facade.y;');
-    shader.fragmentShader = 'uniform float cover; uniform vec3 season; varying float soft;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
+    shader.vertexShader = 'attribute vec3 facade; varying float soft; varying vec2 vGround;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nsoft=facade.y; vGround=position.xz;');
+    shader.fragmentShader = 'uniform float cover; uniform vec3 season; varying float soft; varying vec2 vGround;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
       #include <color_fragment>
+      // New York sidewalks: 5 ft (1.52 m) concrete flags with tooled joints, a little patchy flag to flag; seen only up close
+      if(soft<.5) {
+        vec2 g=vGround/1.52, fw=max(fwidth(g),vec2(1e-4)), e=abs(fract(g)-.5);
+        float joint=max(smoothstep(.5-fw.x*1.2,.5,e.x),smoothstep(.5-fw.y*1.2,.5,e.y));
+        float near=1.-smoothstep(.12,.35,max(fw.x,fw.y));
+        float flag=fract(sin(dot(floor(g),vec2(12.9898,78.233)))*43758.5453);
+        diffuseColor.rgb*=1.-near*(.16*joint+.05*(flag-.5));
+      }
       if(soft>.5 && soft<1.5) diffuseColor.rgb*=season;
       if(soft<1.5) diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.96,1.),cover*(soft>.5 ? 1. : .55));
     `);
@@ -531,7 +543,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const built = new Uint8Array(GW * GH);
   // floor space per 100 m cell: where the city's people are (offices by day, homes by night), for street crowds and traffic
   const AC = 100, AW = Math.ceil(GW * GX / AC), AH = Math.ceil(GH * GX / AC), floorSpace = new Float32Array(AW * AH);
-  const tanks: number[] = [];
+  const tanks: number[] = [], kit: number[] = [];
   // Times Square: the bowtie between 42nd and 47th Streets is walled with lit screens on every building that faces it
   const TS0 = new T.Vector2(-126, 222), TS1 = new T.Vector2(51, -167), tsDir = TS1.clone().sub(TS0).normalize(), tsLen = TS0.distanceTo(TS1);
   const screenPos: number[] = [], signUv: number[] = [], signSeed: number[] = [];
@@ -554,8 +566,18 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const sd = hash(k * 11 + i * 7); for (let v = 0; v < 6; v++) signSeed.push(sd);
     }
   };
-  map.buildings.forEach(([style, base, top, colour, roofColour, packed, roof], k) => {
+  // every footprint first, so each wall knows whether another building stands against it
+  const allRings = map.buildings.map(([, base, top, , , packed]) => {
     const rings = packed.map(r => unpack(r, q)).filter(r => r.length >= 3);
+    if (!rings.length || top - base < .5) return rings;
+    const b = bbox(rings[0]);
+    for (let i = Math.max(0, Math.floor((b[0] - gx0) / GX)); i <= Math.min(GW - 1, Math.floor((b[1] - gx0) / GX)); i++)
+      for (let j = Math.max(0, Math.floor((b[2] - gz0) / GX)); j <= Math.min(GH - 1, Math.floor((b[3] - gz0) / GX)); j++)
+        if (!built[j * GW + i] && inPolygon(gx0 + (i + .5) * GX, gz0 + (j + .5) * GX, rings)) built[j * GW + i] = 1;
+    return rings;
+  });
+  map.buildings.forEach(([style, base, top, colour, roofColour, , roof], k) => {
+    const rings = allRings[k];
     if (!rings.length || top - base < .5) return;
     const seed = hash(k + 1), b = bbox(rings[0]);
     if (b[1] > -200 && b[0] < 130 && b[3] > -230 && b[2] < 290 && top > 12) screens(rings[0], base, top, k);
@@ -567,7 +589,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     const [shape, rise, bearing] = roof || [0, 0, -1];
     const eave = shape === 1 || shape === 2 ? top - rise : top;
     const [slope, normal] = shape === 3 ? skillion(rings[0], top, rise, bearing) : [top, UP];
-    if (eave - base > .3) walls(s, rings, base, slope, col, style, seed);
+    // flat roofs end in a parapet: the facade runs ~1 m past the roof, with its inner face round the roof's edge
+    const wallHex = col.getHex();
+    const para = !shape && top - base > 7 ? (style === 1 ? .7 : 1.1) : 0;
+    const party = style === 1 || style === 6 ? undefined : (mx: number, mz: number, nx: number, nz: number) => {
+      const x = mx + nx * 2.2, z = mz + nz * 2.2, i = Math.floor((x - gx0) / GX), j = Math.floor((z - gz0) / GX);
+      if (i < 0 || j < 0 || i >= GW || j >= GH || !built[j * GW + i]) return style;
+      return inPolygon(gx0 + (i + .5) * GX, gz0 + (j + .5) * GX, rings) ? style : 8;
+    };
+    if (eave - base > .3) walls(s, rings, base, para ? top + para : slope, col, style, seed, false, party);
+    if (para) walls(s, rings, top, top + para, tmp.copy(col).multiplyScalar(.82), 7, 0, true);
     // tall spires and crowns (One WTC's mast, the Empire State's) keep the facade's colour, a touch lighter; low roofs are tar or slate
     if (roofColour >= 0) col.setHex(roofColour);
     else if (shape && rise > 12) col.offsetHSL(0, -.05, .08);
@@ -576,6 +607,31 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     else flat(s, rings, slope, col, 10, normal);
     const area = (b[1] - b[0]) * (b[3] - b[2]) * .7, ai = Math.floor(((b[0] + b[1]) / 2 - gx0) / AC), aj = Math.floor(((b[2] + b[3]) / 2 - gz0) / AC);
     if (ai >= 0 && aj >= 0 && ai < AW && aj < AH) floorSpace[aj * AW + ai] += area * Math.max(1, (top - base) / 3.3);
+    // rooftop kit on flat roofs: the stair/elevator bulkhead every walk-up and tower has, a big mechanical penthouse
+    // on towers, and HVAC units on large commercial roofs
+    if (!shape && top - base > 12 && area > 110) {
+      const r0 = rings[0];
+      let cx = 0, cz = 0, ang = 0, lmax = 0;
+      for (let i = 0; i < r0.length; i++) {
+        const a = r0[i], c = r0[(i + 1) % r0.length], L = a.distanceTo(c);
+        cx += a.x; cz += a.y; if (L > lmax) { lmax = L; ang = Math.atan2(c.y - a.y, c.x - a.x); }
+      }
+      cx /= r0.length; cz /= r0.length;
+      const tower = top > 90 && style !== 0 && style !== 5;
+      const v = r0[Math.floor(hash(k * 47) * r0.length)], f = tower ? .1 : .25 + hash(k * 53) * .3;
+      const bx = cx + (v.x - cx) * f, bz = cz + (v.y - cz) * f;
+      const side = Math.sqrt(area);
+      const bw = tower ? side * .45 : 3.5 + hash(k * 59) * 3, bd = tower ? side * .38 : 3 + hash(k * 61) * 2.5, bh = tower ? 5 + hash(k * 67) * 4 : 3.2;
+      if (inPolygon(bx, bz, rings)) {
+        const kc = tower ? (style === 1 ? 0x56636d : 0x8e8a84) : style === 0 || style === 5 ? tmp.setHex(wallHex).multiplyScalar(.78).getHex() : 0x9a968e;
+        kit.push(bx, top, bz, ang, bw, bh, bd, kc);
+      }
+      for (let u = 0, n = Math.min(4, Math.floor(area / 450)); u < n; u++) {
+        const p = r0[Math.floor(hash(k * 71 + u) * r0.length)], g = .3 + hash(k * 73 + u) * .4;
+        const hx = cx + (p.x - cx) * g, hz = cz + (p.y - cz) * g;
+        if (inPolygon(hx, hz, rings)) kit.push(hx, top, hz, ang, 2.6, 1.5, 1.7, 0xb6b8b6);
+      }
+    }
     // rooftop water tanks: New York's mid-rise buildings (6+ storeys) need them to keep upper-floor pressure; ~1 in 3 here
     if (!shape && style !== 1 && top > 19 && top < 90 && area > 160 && hash(k * 29 + 7) < .33) {
       let cx = 0, cz = 0;
@@ -585,9 +641,6 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const x = cx + (c.x - cx) * f, z = cz + (c.y - cz) * f;
       if (inPolygon(x, z, rings)) tanks.push(x, top, z, hash(k * 41) * 6.28, .85 + hash(k * 43) * .35);
     }
-    for (let i = Math.max(0, Math.floor((b[0] - gx0) / GX)); i <= Math.min(GW - 1, Math.floor((b[1] - gx0) / GX)); i++)
-      for (let j = Math.max(0, Math.floor((b[2] - gz0) / GX)); j <= Math.min(GH - 1, Math.floor((b[3] - gz0) / GX)); j++)
-        if (!built[j * GW + i] && inPolygon(gx0 + (i + .5) * GX, gz0 + (j + .5) * GX, rings)) built[j * GW + i] = 1;
   });
 
   // facade shader: window grid per style, lit rooms at night, snow on roofs
@@ -607,6 +660,9 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       fseed=fract(vFacade.z); float wallTop=floor(vFacade.z);
       if(style>9.5) {
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.96,1.),cover);
+      } else if(style>7.5) {
+        // lot-line wall: windowless common brick, often parged grey-buff, darker toward the street
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.6,.56,.5),.35)*(.82+.18*smoothstep(0.,14.,vY));
       } else if(style<6.5) {
         // floor height, bay width, window width and height (fractions of the bay and floor)
         vec4 P = style<.5 ? vec4(3.1,2.4,.44,.56) : style<1.5 ? vec4(3.9,1.5,.9,.74) : style<2.5 ? vec4(3.6,2.3,.42,.6)
@@ -614,10 +670,11 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         vec2 cell=vec2(vFacade.x/P.y, vY/P.x);
         vec2 f=fract(cell)-.5;
         vec2 aa=max(fwidth(cell),vec2(1e-4));
-        float win=(1.-smoothstep(P.z*.5-aa.x,P.z*.5+aa.x,abs(f.x)))*(1.-smoothstep(P.w*.5-aa.y,P.w*.5+aa.y,abs(f.y)));
+        float wx=1.-smoothstep(P.z*.5-aa.x,P.z*.5+aa.x,abs(f.x)), wy=1.-smoothstep(P.w*.5-aa.y,P.w*.5+aa.y,abs(f.y));
         // a storefront band along the street on walk-ups, brownstones and towers
         float shop=(style<.5 || (style>1.5 && style<3.5)) && vY<4.4 && vY>.6 ? 1. : 0.;
-        if(shop>.5) win=(1.-smoothstep(.42-aa.x,.42+aa.x,abs(f.x)))*.9;
+        if(shop>.5) { wx=1.-smoothstep(.42-aa.x,.42+aa.x,abs(f.x)); wy=.9; }
+        float win=wx*wy;
         // pre-war masonry (walk-ups, limestone, brownstones, civic): a projecting cornice with its shadow line under it,
         // a belt course over the shopfronts, and stone lintels over the windows
         float prewar=(style<.5 || (style>1.5 && style<2.5) || style>4.5) ? 1. : 0.;
@@ -628,12 +685,27 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         float lintel=prewar*(shop>.5 ? 0. : 1.)*(1.-smoothstep(P.z*.5+.05-aa.x,P.z*.5+.05+aa.x,abs(f.x)))
           *smoothstep(P.w*.5-aa.y,P.w*.5+aa.y,f.y)*(1.-smoothstep(P.w*.5+.07-aa.y,P.w*.5+.07+aa.y,f.y));
         win*=(1.-corn)*(1.-shade)*(1.-belt);
-        // far away the grid is sub-pixel: fade to its average so towers don't shimmer
-        float detail=1.-smoothstep(.3,.75,max(aa.x,aa.y));
+        // far away the grid is sub-pixel: each direction fades to its average on its own, so at mid zoom floors still
+        // read as bands (spandrels) and bays as mullions, and only the far skyline goes flat without shimmering
+        float dX=1.-smoothstep(.3,.75,aa.x), dY=1.-smoothstep(.45,1.,aa.y), detail=dX*dY;
         float share=P.z*P.w;
-        float pane=mix(share,win,detail);
-        vec3 glassDay=style>.5 && style<1.5 ? vec3(.36,.47,.55) : vec3(.17,.2,.24);
+        float pane=mix(P.z,wx,dX)*mix(shop>.5 ? .9 : P.w,wy,dY)*(1.-corn)*(1.-shade)*(1.-belt);
+        // curtain wall: dark blue-green glass with pale spandrels; masonry windows: dark recessed panes
+        vec3 glassDay=style>.5 && style<1.5 ? vec3(.2,.29,.35) : vec3(.17,.2,.24);
         diffuseColor.rgb=mix(diffuseColor.rgb,glassDay,pane*(style>.5 && style<1.5 ? .7 : .82));
+        if(shop>.5) {
+          // shopfronts: dark painted iron between the display windows, and a canvas awning over about half the bays
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.16,.17,.19),.6*(1.-wx)*dX);
+          float ah=cityHash(vec3(floor(cell.x),3.,fseed*917.));
+          float aw=step(ah,.5)*smoothstep(3.5-ay,3.5+ay,vY)*(1.-smoothstep(4.3-ay,4.3+ay,vY))*dX;
+          vec3 ac=ah<.13 ? vec3(.1,.3,.22) : ah<.25 ? vec3(.5,.13,.13) : ah<.37 ? vec3(.1,.2,.34) : vec3(.09,.09,.1);
+          diffuseColor.rgb=mix(diffuseColor.rgb,ac,aw); pane*=1.-aw;
+        }
+        // far away, groups of floors differ a little in tone, so towers keep some grain when single floors are sub-pixel
+        float grp=cityHash(vec3(floor(cell.y/3.),11.,fseed*917.));
+        diffuseColor.rgb*=1.+(grp-.5)*.14*(1.-dY)*(1.-smoothstep(.7,2.,aa.y/3.));
+        // the street canyon: less sky reaches the lowest floors
+        diffuseColor.rgb*=.8+.2*smoothstep(0.,14.,vY);
         if(vY<.6) diffuseColor.rgb*=.8;
         float near=1.-smoothstep(.25,.6,ay);
         diffuseColor.rgb*=1.+(.16*corn+.12*belt+.14*lintel*detail)*near-.38*shade*near;
@@ -642,7 +714,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         float on=step(coin,lights*(shop>.5 ? 1.2 : style>.5 && style<1.5 ? .4 : .45));
         // far away a whole floor reads as one band, brighter or dimmer floor by floor, so the skyline stays lit without a flat wash
         float band=.5+cityHash(vec3(7.,floor(cell.y),fseed*917.));
-        lit=mix(lights*.16*share*band,on*win,detail)*(shop>.5 ? 1.25 : 1.);
+        lit=mix(lights*.16*band,on,detail)*pane*(shop>.5 ? 1.25 : 1.);
         glass=pane;
       }
     `).replace('#include <emissivemap_fragment>', `
@@ -653,7 +725,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       if(glass>0. && day>0.) {
         float fr=pow(1.-abs(normalize(normal).z),2.);
         vec3 seen=mix(vec3(.26,.31,.36),vec3(.66,.77,.88),smoothstep(0.,240.,vY+60.*fract(fseed*7.1)));
-        totalEmissiveRadiance+=glass*day*seen*(.1+.45*fr)*(style>.5 && style<1.5 ? 1. : .45);
+        totalEmissiveRadiance+=glass*day*seen*(.06+.32*fr)*(style>.5 && style<1.5 ? 1. : .45);
       }
     `);
   };
@@ -664,6 +736,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     for (let i = 0; i < tanks.length / 5; i++) {
       const [x, y, z, a, k] = tanks.slice(i * 5, i * 5 + 5);
       mesh.setMatrixAt(i, m.compose(v.set(x, y, z), qt.setFromAxisAngle(T.Object3D.DEFAULT_UP, a), sc.setScalar(k)));
+    }
+    mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
+  }
+  {
+    const n = kit.length / 8, mesh = new T.InstancedMesh(new T.BoxGeometry(1, 1, 1).translate(0, .5, 0), new T.MeshLambertMaterial(), n);
+    const m = new T.Matrix4(), qt = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3(), c = new T.Color();
+    for (let i = 0; i < n; i++) {
+      const [x, y, z, a, bw, bh, bd, hex] = kit.slice(i * 8, i * 8 + 8);
+      mesh.setMatrixAt(i, m.compose(v.set(x, y, z), qt.setFromAxisAngle(T.Object3D.DEFAULT_UP, -a), sc.set(bw, bh, bd)));
+      mesh.setColorAt(i, c.setHex(hex));
     }
     mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
   }

@@ -287,13 +287,43 @@ for i, b in enumerate(buildings):
     xs = [q[0] for q in b['rings'][0]]; zs = [q[1] for q in b['rings'][0]]
     for gx in range(int(min(xs) // 100), int(max(xs) // 100) + 1):
         for gz in range(int(min(zs) // 100), int(max(zs) // 100) + 1): grid[(gx, gz)].append(i)
-hidden = set()
+# Simple 3D Buildings says parts replace the outline, but mappers often draw only the upper parts (a tower on its
+# podium, a setback crown). Hide an outline only when ground-standing parts cover most of it; otherwise keep it as
+# the podium, topped out under the lowest floating part, so nothing hovers over the street.
+inner = collections.defaultdict(list)
 for part in parts:
     cx, cz = part['c']
     for i in grid[(int(cx // 100), int(cz // 100))]:
-        if i not in hidden and inside((cx, cz), buildings[i]['rings'][0]): hidden.add(i)
+        if inside((cx, cz), buildings[i]['rings'][0]): inner[i].append(part); break
+hidden, podiums = set(), 0
+for i, ps in inner.items():
+    b = buildings[i]
+    ground = sum(p['area'] for p in ps if p['base'] <= b['base'] + 1)
+    if ground >= .8 * b['area']: hidden.add(i); continue
+    lifted = [p['base'] for p in ps if p['base'] > b['base'] + 1]
+    if lifted:
+        b['top'] = max(b['base'] + 3, min(min(lifted), b['top'] if b['p'].get('height') or b['p'].get('building:levels') else 1e9))
+        b['podium'] = True                               # a flat podium roof under the parts, whatever the outline's roof tag
+    podiums += 1
 solids = [b for i, b in enumerate(buildings) if i not in hidden] + parts
-print(f'outlines replaced by parts: {len(hidden)}', file=sys.stderr)
+# parts still hovering with nothing mapped under them are tower tops whose lower floors were never drawn: run them
+# down to the ground. Real elevated structures (the High Line, skybridges, canopies) keep their gap.
+pg = collections.defaultdict(list)
+for j, b in enumerate(solids):
+    xs = [q[0] for q in b['rings'][0]]; zs = [q[1] for q in b['rings'][0]]
+    for gx in range(int(min(xs) // 100), int(max(xs) // 100) + 1):
+        for gz in range(int(min(zs) // 100), int(max(zs) // 100) + 1): pg[(gx, gz)].append(j)
+grounded = 0
+for j, b in enumerate(solids):
+    p = b['p']
+    if b['base'] <= 2 or 'roof' in (p.get('building'), p.get('building:part')) or 'bridge' in (p.get('building'), p.get('building:part'), p.get('man_made')) \
+       or p.get('bridge') or 'High Line' in (p.get('name') or ''): continue
+    cx, cz = b['c']
+    if not any(k != j and solids[k]['base'] < b['base'] - .5 and solids[k]['top'] >= b['base'] - 2 and inside((cx, cz), solids[k]['rings'][0])
+               for k in pg[(int(cx // 100), int(cz // 100))]):
+        b['base'] = 0; grounded += 1
+print(f'floating parts grounded: {grounded}', file=sys.stderr)
+print(f'outlines replaced by parts: {len(hidden)}, kept as podiums: {podiums}', file=sys.stderr)
 
 # ---------------------------------------------------------------- city.json (render)
 def round_h(v): return round(v * 10) / 10
@@ -306,7 +336,7 @@ def roof_of(b):
     """[shape, roof height (m), downhill compass bearing or -1] for a shaped roof, else 0. Heights follow OSM's
     Simple 3D Buildings: `height` is the very top, the walls stop `roof:height` below it."""
     p = b['p']; code = ROOF_SHAPE.get((p.get('roof:shape') or '').lower())
-    if not code: return 0
+    if not code or b.get('podium'): return 0
     tall = b['top'] - b['base']; L = math.sqrt(b['area'])
     rh = num(p.get('roof:height'))
     d = (p.get('roof:direction') or '').strip().upper()
