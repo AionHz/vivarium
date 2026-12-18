@@ -10,6 +10,7 @@ import { growTopics, makeAware, post, remember, updateMood } from './mind.ts';
 import { fadeTies, finishAppt, friendShare, socialTick, streetTick } from './social.ts';
 import { labourMarket, tryHire } from './interventions.ts';
 import { populate } from './population.ts';
+import { growthTick, seedGrowth } from './growth.ts';
 import { chance, clamp, makeRng, rand, range } from './rng.ts';
 import { buildTown, pointAt } from './town.ts';
 import type { Activity, Need, Person, Place, Sample, WorldState } from './types.ts';
@@ -24,19 +25,20 @@ const PENSION = 68, BENEFIT = 34; // $/day: Social Security (avg retired-worker 
 const CARER_AID = 33, DISABILITY = 45;
 const PAID = new Set(['eatout', 'socialize', 'leisure', 'shop', 'exercise', 'clinic', 'date']);
 
-export function createWorld(seed = 20261218, targetPeople = 4000): WorldState {
+export function createWorld(seed = 20261218, targetPeople = 6000): WorldState {
   const rng = makeRng(seed);
   const w: WorldState = {
     seed, rng, ambientRng: makeRng(seed ^ 0x9e3779b9), weatherRng: makeRng(seed ^ 0x85ebca6b), pantry: [], sitter: [], t: 6 * 60 - 1, nodes: [], roads: [], dist: new Float32Array(0), next: new Int16Array(0),
     places: [], people: [], animals: [], appts: [], topics: [], events: [], groups: [{ id: 0, name: 'Townsfolk', color: 0x9ca3af, icon: '🏘️' }],
     weather: { tempC: -2, cloud: 0.5, snow: 0, rain: 0, snowDepth: 6, wind: 0.3, storm: false }, weatherPlan: [],
     feed: [], samples: [], hist: { n: 0, t: [] },
-    counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, quits: 0, hires: 0, expansions: 0, referrals: 0, introductions: 0, reunions: 0, dates: 0, couples: 0, births: 0, builds: 0 },
+    counters: { appts: 0, topics: 0, events: 0, animals: 0, convos: 0, quits: 0, hires: 0, expansions: 0, referrals: 0, introductions: 0, reunions: 0, dates: 0, couples: 0, births: 0, builds: 0, sites: 0, moveIns: 0, starts: 0 },
     bounds: { minX: 0, maxX: 0, minZ: 0, maxZ: 0 }, woods: { x: 0, z: 0, w: 0, d: 0 }, river: { x: 0, w: 0, z0: 0, z1: 0 },
     cityName: '', fields: { x: 0, z: 0, w: 0, d: 0 }, outage: false, outgroupBias: 0.35,
   };
   buildTown(w, rng);
   populate(w, rng, targetPeople);
+  seedGrowth(w);
   for (const p of w.people) p.until = w.t + 1 + (p.id % 7); // stagger the first decisions
   step(w);
   return w;
@@ -59,6 +61,7 @@ export function step(w: WorldState) {
   animalsTick(w);
   if (t % 60 === 0) hourly(w);
   if (minuteOfDay(t) === 0) daily(w);
+  if (minuteOfDay(t) === 10 * 60) growthTick(w);
   if (minuteOfDay(t) === 7 * 60) labourMarket(w); // quits are handed in at the start of a day, not at midnight
   if (minuteOfDay(t) === 14 * 60 + 30 && holiday(t) === 'Christmas') christmasTally(w);
   if (t % 30 === 0) sample(w);
@@ -332,8 +335,9 @@ function daily(w: WorldState) {
   // news that explains what the viewer is about to see: quiet streets on holidays, a busy clinic in a flu wave
   const hol = holiday(w.t);
   if (hol === 'Christmas Eve') post(w, '🎄', 'Christmas Eve: shops close at 2 pm, restaurants and bars at 9', 0);
-  else if (hol && isClosedHoliday(w.t)) post(w, hol === 'Christmas' ? '🎄' : '🎆', `${hol}: most of the town is closed`, 0);
-  else if (hol) post(w, '🎆', `${hol}: a late night for most of town`, 0);
+  else if (hol && isClosedHoliday(w.t)) post(w, hol === 'Christmas' ? '🎄' : hol === 'Thanksgiving' ? '🦃' : '🎆', `${hol}: most of the town is closed`, 0);
+  else if (hol === "New Year's Eve") post(w, '🎆', `${hol}: a late night for most of town`, 0);
+  else if (hol) post(w, '🇺🇸', hol, 0);
   const sick = w.people.reduce((n, p) => n + (p.alive && symptomatic(p, w.t) ? 1 : 0), 0);
   if (!w.fluWave && sick >= w.people.length * 0.0075) { w.fluWave = true; post(w, '🤒', `Flu is going around: ${sick} people are sick at home`, -1); }
   else if (w.fluWave && sick < w.people.length * 0.003) { w.fluWave = false; post(w, '🩺', 'The flu wave is easing', 1); }

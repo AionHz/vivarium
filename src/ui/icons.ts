@@ -90,5 +90,6 @@ const feedIcons:Partial<Record<string,Icon>>={
   '🌨':'snow','🌤':'sun','💡':'energy','🔌':'energy','🦠':'health','🗣':'social','🚨':'alert',
   '📉':'work','💸':'money','🤝':'work','🏗':'building','📦':'shop',
   '🎄':'star','🎆':'star','🤒':'health','🩺':'health','🚪':'work',
+  '🏠':'home','🚚':'home','🦃':'star','🇺🇸':'flag',
 };
 export const feedIcon=(key:string)=>svg(feedIcons[key.replaceAll('\uFE0F','')] ?? 'feed');

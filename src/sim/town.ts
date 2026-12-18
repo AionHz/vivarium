@@ -8,14 +8,16 @@ import type { Place, PlaceKind, Road, Vec2, WorldState } from './types.ts';
 export const BLOCK = 80;       // block size (m)
 export const ROAD_HALF = 7;    // road centre → block edge (5 m carriageway + 2 m sidewalk)
 export const PITCH = BLOCK + ROAD_HALF * 2;
-export const NX = 16, NZ = 12; // blocks
+export const NX = 20, NZ = 15; // blocks
 export const CENTER = { i: 6, j: 6 }; // node where Main St meets Grand Ave
 const RIVER_I = 11;            // block column occupied by the river
-const BRIDGES = [2, 6, 10];    // node rows with a bridge
-const ARTERIAL_ROWS = [0, 6, 12], ARTERIAL_COLS = [0, 6, 16];
+const BRIDGES = [2, 6, 10, 14]; // node rows with a bridge
+const ARTERIAL_ROWS = [0, 6, 12, 15], ARTERIAL_COLS = [0, 6, 16, 20];
+/** Outer blocks are platted subdivisions: streets are in, most lots still empty for the town to grow into. */
+const frontier = (i: number, j: number) => i >= 18 || j >= 14;
 
-const ROW_NAMES = ['Ridge Rd', '1st St', '2nd St', '3rd St', '4th St', '5th St', 'Main St', '7th St', '8th St', '9th St', '10th St', '11th St', 'Mill Rd'];
-const COL_NAMES = ['Western Ave', 'Ash Ave', 'Birch Ave', 'Cedar Ave', 'Dogwood Ave', 'Elm Ave', 'Grand Ave', 'Hickory Ave', 'Juniper Ave', 'Linden Ave', 'Maple Ave', 'West Bank Dr', 'East Bank Dr', 'Oak Ave', 'Pine Ave', 'Spruce Ave', 'Eastern Ave'];
+const ROW_NAMES = ['Ridge Rd', '1st St', '2nd St', '3rd St', '4th St', '5th St', 'Main St', '7th St', '8th St', '9th St', '10th St', '11th St', 'Mill Rd', '13th St', '14th St', 'Quarry Rd'];
+const COL_NAMES = ['Western Ave', 'Ash Ave', 'Birch Ave', 'Cedar Ave', 'Dogwood Ave', 'Elm Ave', 'Grand Ave', 'Hickory Ave', 'Juniper Ave', 'Linden Ave', 'Maple Ave', 'West Bank Dr', 'East Bank Dr', 'Oak Ave', 'Pine Ave', 'Spruce Ave', 'Eastern Ave', 'Tamarack Ave', 'Walnut Ave', 'Willow Ave', 'Prairie Rd'];
 
 type Zone = Place['zone'];
 type Spec = { kind: PlaceKind | 'vacant'; span: number; floors?: number; staff?: number; name?: string };
@@ -94,13 +96,14 @@ export function buildTown(w: WorldState, rng: Rng) {
   const key = (i: number, j: number) => `${i},${j}`;
   plan.set(key(5, 3), 'park');      // Commons Park, just north of downtown
   // districts: 4 columns-ish × 2 rows, each gets a school, park, church and grocery block
-  const districts: [number, number, number, number][] = [[0, 4, 0, 6], [4, 8, 0, 6], [8, 11, 0, 6], [12, 16, 0, 6], [0, 4, 6, 12], [4, 8, 6, 12], [8, 11, 6, 12], [12, 16, 6, 12]];
+  const districts: [number, number, number, number][] = [];
+  for (const [j0, j1] of [[0, 6], [6, NZ]]) for (const [i0, i1] of [[0, 4], [4, 8], [8, RIVER_I], [RIVER_I + 1, 16], [16, NX]]) districts.push([i0, i1, j0, j1]);
   for (const [i0, i1, j0, j1] of districts) {
     const cands: [number, number, number][] = [];
     const ci = (i0 + i1) / 2, cj = (j0 + j1) / 2;
     for (let i = i0; i < i1; i++) for (let j = j0; j < j1; j++) {
       const z = zoneOf(i, j);
-      if ((z === 'S' || z === 'U') && !plan.has(key(i, j)) && j !== 5 && j !== 6) cands.push([i, j, Math.hypot(i + 0.5 - ci, j + 0.5 - cj) + range(rng, 0, 0.6)]);
+      if ((z === 'S' || z === 'U') && !frontier(i, j) && !plan.has(key(i, j)) && j !== 5 && j !== 6) cands.push([i, j, Math.hypot(i + 0.5 - ci, j + 0.5 - cj) + range(rng, 0, 0.6)]);
     }
     cands.sort((a, b) => a[2] - b[2]);
     const used: [number, number][] = [];
@@ -159,8 +162,15 @@ export function buildTown(w: WorldState, rng: Rng) {
     } else if (zone === 'U') {
       const side = (): Spec[] => { const r = rand3(rng); return r === 0 ? [{ kind: 'apartment', span: 2, floors: int(rng, 3, 4) }, strip()] : r === 1 ? houses(3, zone) : [{ kind: 'apartment', span: 3, floors: int(rng, 3, 5) }]; };
       N = side(); S = side();
+    } else if (frontier(i, j)) {
+      // a new subdivision: about one lot in seven already has a house (programmed estimate)
+      const lots = (): Spec[] => Array.from({ length: 3 }, () => chance(rng, 0.14) ? { kind: 'house', span: 1, floors: int(rng, 1, 2) } : { kind: 'vacant', span: 1 });
+      N = lots(); S = lots();
     } else { N = houses(3, zone); S = houses(3, zone); }
-    if (zone !== 'D' && zone !== 'I' && !role) { if (onMain(true)) N = [strip(), strip(), strip()]; if (onMain(false)) S = [strip(), strip(), strip()]; }
+    if (zone !== 'D' && zone !== 'I' && !role) {
+      const front = (): Spec[] => frontier(i, j) ? [{ kind: 'vacant', span: 1 }, { kind: 'vacant', span: 1 }, { kind: 'vacant', span: 1 }] : [strip(), strip(), strip()];
+      if (onMain(true)) N = front(); if (onMain(false)) S = front();
+    }
     placeSide(w, rng, used, i, j, true, L, N, zone);
     placeSide(w, rng, used, i, j, false, L, S, zone);
   }
@@ -236,7 +246,7 @@ export function buildOnLot(w: WorldState, lot: Place, kind: PlaceKind, name?: st
   const col = KIND_COLORS[kind] ?? [0xe9e2d0, 0x5b4a42];
   const isHouse = kind === 'house';
   const lotW = lot.w + 4;
-  lot.kind = kind; lot.vacantLot = false;
+  lot.kind = kind; lot.vacantLot = false; lot.site = undefined;
   lot.name = name || (NAMES[kind]?.[0] ? `New ${spec.label}` : spec.label);
   const dir = lot.rot === Math.PI ? 1 : -1;
   const edgeZ = lot.door.z + dir * 1;

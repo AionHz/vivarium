@@ -105,6 +105,22 @@ The scenario script reports paired differences across seeds with two-sided Stude
 - NetLogo: agent-based modeling environment for explicit rules and local interactions. [NetLogo](https://ccl.northwestern.edu/netlogo/) — “programming environment for agent-based modeling.”
 - Mesa: Python framework for building agent-based models with agents, space, and data collection. [Mesa](https://mesa.readthedocs.io/) — “agent-based modeling in Python.”
 
+## 11. Growth and seasons (v5)
+
+- Build time: single-family homes took ~7.6 months from start to completion in 2024. [Census SOC: time to completion](https://www.census.gov/construction/nrc/data/time.html), [NAHB Eye on Housing](https://eyeonhousing.org/2025/09/single-family-homes-are-built-faster-in-2024/). Sites move through site work (first 15%), framing (to 55%), then closing in.
+- Who moves: ACS 2024 shows household mobility at a record low, and movers skew young and toward renting. [GlobeSt on ACS 2024](https://www.globest.com/amp/2025/09/15/household-mobility-reaches-record-low-in-2024/). Apartments draw singles and roommates; houses draw families.
+- Temperature: the daily normal high follows a cosine fitted to the NWS Des Moines normals (about −1 °C in January and 29 °C in July). [NWS DMX December normals](https://www.weather.gov/media/dmx/Climate/DSMDecX.pdf), [US Climate Data, Des Moines](https://usclimatedata.com/climate/iowa/united-states/3185).
+- Calendar: Independence Day, Thanksgiving (the 4th Thursday of November, plus a school day off on Friday), summer break (June to about 23 Aug) and winter break.
+- **Programmed, not measured:**
+  - Net in-migration of 3% of households a year (a growing exurb; the US housing stock grows ~1%/yr).
+  - 15-month apartment builds and 4-month shop fit-outs.
+  - Builders' vacancy thresholds (4/7/10%).
+  - A shop opens once residents per venue run 8% above where the town started.
+  - 60% of newcomers arrive with a local job and 13% work remotely.
+  - About 5% of homes start empty.
+  - Move-outs are not modelled; arrivals are net.
+- Country swap: the holidays, school calendar, climate fit, build times and migration rate are the parameters another country would replace.
+
 ## Parameters
 
 ```ts

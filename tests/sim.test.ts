@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorld, fork, step } from '../src/sim/world.ts';
 import { travelDist } from '../src/sim/town.ts';
+import { growthTick } from '../src/sim/growth.ts';
 import { DAY, minuteOfDay } from '../src/sim/calendar.ts';
 import { isOpen } from '../src/sim/brain.ts';
 import { rand } from '../src/sim/rng.ts';
@@ -146,4 +147,19 @@ test('pets: apartment pets stay indoors between walks, so no doorstep has a crow
     const k = `${Math.round(a.home.x)},${Math.round(a.home.z)}`; seen.set(k, (seen.get(k) ?? 0) + 1);
   }
   assert.ok(Math.max(0, ...seen.values()) <= 3, `${Math.max(...seen.values())} pets idle at one doorstep`);
+});
+
+test('growth: a year of building and moving in fills new homes without overfilling any', () => {
+  const w = createWorld(5, 3000);
+  const hh0 = new Set(w.people.map(p => p.household)).size, builds0 = w.counters.builds;
+  assert.ok(w.places.some(p => p.site), 'builds already under way at the start');
+  for (let d = 0; d < 365; d++) { w.t += DAY; growthTick(w); }
+  const perHome = new Map<number, Set<number>>();
+  for (const p of w.people) { if (!perHome.has(p.home)) perHome.set(p.home, new Set()); perHome.get(p.home)!.add(p.household); }
+  for (const [id, hhs] of perHome) assert.ok(hhs.size <= Math.max(1, w.places[id].units), `${w.places[id].name} holds ${hhs.size} households`);
+  const moved = new Set(w.people.map(p => p.household)).size - hh0;
+  assert.equal(moved, w.counters.moveIns);
+  assert.ok(moved > 15 && moved < 150, `net arrivals in a year: ${moved}`);
+  assert.ok(w.counters.builds - builds0 > 20, 'sites finish');
+  assert.ok(w.counters.starts > 0, 'builders start new homes');
 });

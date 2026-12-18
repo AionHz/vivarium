@@ -34,10 +34,12 @@ function holidayOf(d: Date): string | null {
   if (m === 11 && day === 25) return 'Christmas';
   if (m === 11 && day === 31) return "New Year's Eve";
   if (m === 0 && day === 1) return "New Year's Day";
+  if (m === 6 && day === 4) return 'Independence Day';
+  if (m === 10 && d.getDay() === 4 && day >= 22 && day <= 28) return 'Thanksgiving';
   return null;
 }
 /** Businesses closed (most) on these days. */
-export const isClosedHoliday = (t: number) => { const h = holiday(t); return h === 'Christmas' || h === "New Year's Day"; };
+export const isClosedHoliday = (t: number) => { const h = holiday(t); return h === 'Christmas' || h === "New Year's Day" || h === 'Thanksgiving'; };
 
 /** Places that stay open (or staffed) on holidays: emergency services, fuel, worship, outdoors, livestock. */
 export const ESSENTIAL = new Set(['gas', 'police', 'park', 'church', 'farm', 'clinic']);
@@ -49,17 +51,22 @@ export function holidayClose(kind: string, dayT: number): number | null {
   return null;
 }
 
-/** Winter break: last school day Fri Dec 18 2026, back Mon Jan 4 2027. */
+/** Winter break: last school day Fri Dec 18 2026, back Mon Jan 4 2027. Later years (programmed, typical Iowa
+ *  calendar): summer break Jun 1 – Aug 22, Thanksgiving Thu–Fri, winter break Dec 21 – Jan 1. */
 export function schoolDay(t: number): boolean {
   const wd = dow(t); if (wd === 0 || wd === 6) return false;
   const d = dateOf(t);
   const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
   if (y === 2026 && m === 11 && day >= 19) return false;
   if (y === 2027 && m === 0 && day < 4) return false;
+  if ((m === 5 || m === 6) || (m === 7 && day < 23)) return false;
+  if (holiday(t) === 'Thanksgiving' || holiday(t - DAY) === 'Thanksgiving') return false;
+  if (y > 2026 && ((m === 11 && day >= 21) || (m === 0 && day === 1))) return false;
   return true;
 }
 
-function dayOfYear(d: Date) { return Math.floor((d.getTime() - new Date(d.getFullYear(), 0, 0).getTime()) / 864e5); }
+/** Calendar day of the year, independent of the viewer's time zone and DST (keeps seeds deterministic everywhere). */
+function dayOfYear(d: Date) { return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5); }
 
 /** Sun elevation (degrees) and azimuth (radians, 0 = south, + west) for the town. */
 export function sun(t: number): { elev: number; az: number; rise: number; set: number } {
@@ -75,9 +82,14 @@ export function sun(t: number): { elev: number; az: number; rise: number; set: n
 }
 export const isDark = (t: number) => sun(t).elev < -4;
 
-/** Late-December Midwest climate (e.g. Chicago normals): highs ~1°C, lows ~-6°C, ~1 in 4 days with snow. */
+/** Midwest climate by season (normalHigh): ~1°C highs in late December; precipitation falls as snow when it's cold. */
+/** Seasonal normal high (°C): cosine fit to NWS Des Moines 1991–2020 normals (Dec 35.9°F, Jan ~31°F, Jul ~86°F). */
+export function normalHigh(day: number) {
+  const doy = dayOfYear(new Date(START_DATE.y, START_DATE.m, START_DATE.d + day));
+  return 15 - 15.5 * Math.cos((2 * Math.PI * (doy - 15)) / 365);
+}
 export function planWeather(rng: Rng, day: number) {
-  const hiC = 1 + gauss(rng) * 3.5;
+  const hiC = normalHigh(day) + gauss(rng) * 3.5;
   const loC = hiC - range(rng, 5, 10);
   const cloud = Math.min(1, Math.max(0, 0.55 + gauss(rng) * 0.3));
   let snowFrom = -1, snowTo = -1, intensity = 0;

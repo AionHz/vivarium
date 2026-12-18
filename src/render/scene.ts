@@ -51,7 +51,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   const peach=new T.Color(0xe7a090), blue=new T.Color(0xb7d3eb), noon=new T.Color(0xffe9c6);
   const moon=new T.Color(0x9bb9ff), warm=new T.Color(0xffa86b), ambient=new T.Color(0xd9ebff), groundDay=new T.Color(0xaf9e8c);
   const direction=new T.Vector3();
-  let lastTime=-1, lastShadow=-1, places=w.places.length, builds=w.counters.builds, near=false;
+  let lastTime=-1, lastShadow=-1, places=w.places.length, builds=w.counters.builds, sites=w.counters.sites, near=false;
   let shadowExtent=0, lights=0;
   function illuminate() {
     const s=sun(w.t), day=T.MathUtils.smoothstep(s.elev,-9,14);
@@ -191,7 +191,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     onPick(hit(e.clientX,e.clientY,e.pointerType==='touch'));
   });
   function sync() {
-    landscape.sync(); places=w.places.length; builds=w.counters.builds;
+    landscape.sync(); places=w.places.length; builds=w.counters.builds; sites=w.counters.sites;
     lastTime=lastShadow=-1;
   }
   return {
@@ -219,7 +219,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       input.updateProjectionMatrix();
     },
     draw(alpha:number,dt:number) {
-      if (places!==w.places.length || builds!==w.counters.builds) sync();
+      if (places!==w.places.length || builds!==w.counters.builds || sites!==w.counters.sites) sync();
       controls.update();
       const now=performance.now();
       updateCamera(Math.min(.075,(now-lastFrame)/1000));

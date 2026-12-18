@@ -42,6 +42,8 @@ export interface Place {
   builtT: number;          // sim minute it appeared (for "new place" novelty)
   outdoor: boolean;
   vacantLot?: boolean;
+  /** construction under way on a vacant lot: what it becomes and when work started / finishes */
+  site?: { kind: PlaceKind; t0: number; t1: number; floors?: number };
   positions?: Record<string, number>; // role headcounts after expansion, contraction or small-town calibration
   staff: number;           // job headcount multiplier (big offices / hospital)
   zone: 'D' | 'U' | 'S' | 'I' | 'R'; // downtown · urban · suburb · industrial · rural
@@ -221,8 +223,9 @@ export interface WorldState {
   feed: FeedItem[];
   samples: Sample[];
   hist: { n: number; t: number[] }; // per-person history ring: slots written so far, slot times (insight.ts)
+  growthBase?: Partial<Record<PlaceKind, number>>; // residents per venue of each kind when the town was seeded
   fluWave?: boolean; // a flu wave was announced and hasn't eased yet
-  counters: { appts: number; topics: number; events: number; animals: number; convos: number; quits: number; hires: number; referrals: number; expansions: number; introductions: number; reunions: number; dates: number; couples: number; births: number; builds: number };
+  counters: { appts: number; topics: number; events: number; animals: number; convos: number; quits: number; hires: number; referrals: number; expansions: number; introductions: number; reunions: number; dates: number; couples: number; births: number; builds: number; sites: number; moveIns: number; starts: number };
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   woods: { x: number; z: number; w: number; d: number };
   river: { x: number; w: number; z0: number; z1: number };

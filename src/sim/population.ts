@@ -64,6 +64,9 @@ export function populate(w: WorldState, rng: Rng, targetPeople = 4000) {
   const dwellings: Place[] = [];
   for (const pl of w.places) if (!pl.vacantLot) for (let u = 0; u < pl.units; u++) dwellings.push(pl);
   shuffle(rng, dwellings);
+  // Leave ~5% of homes empty for people moving to town. Programmed between Census HVS homeowner
+  // (~1%) and rental (~7%) vacancy rates; the growth model (growth.ts) works from this gap.
+  dwellings.length = Math.round(dwellings.length * 0.95);
   let hh = 0;
   for (const home of dwellings) {
     if (w.people.length >= targetPeople) break;

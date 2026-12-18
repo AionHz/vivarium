@@ -3,6 +3,7 @@ import { COHORTS, cohortSeries } from '../sim/insight.ts';
 import { VENUES } from '../sim/data.ts';
 import { fmtTime, fmtDate } from '../sim/calendar.ts';
 import { isOpen } from '../sim/brain.ts';
+import { SITE_STAGES, siteStage } from '../sim/growth.ts';
 import { button, escape, svg, moodIcon, activityIcon, activityLabel, venueIcon, feedIcon } from './icons.ts';
 import type { Run } from './timeline.ts';
 
@@ -10,7 +11,15 @@ const bar=(name:string,value:number,title:string)=>`<span class="gauge" title="$
 const close=button('close','close','Close inspector');
 const personLink=(p:Person,icon:string,end='')=>`<button class="row" data-person="${p.id}"><span>${icon}</span><span>${escape(p.first+' '+p.last)}</span><small>${end}</small>${svg('arrow')}</button>`;
 export function inspectPlace(w:WorldState,id:number) {
-  const v=w.places[id], place=VENUES[v.kind], open=isOpen(w,v,w.t);
+  const v=w.places[id];
+  if (v.site) {
+    const what=VENUES[v.site.kind].label, pct=Math.round(Math.min(1,(w.t-v.site.t0)/(v.site.t1-v.site.t0))*100);
+    return `<header>${svg('building')}<strong>${escape(v.name)}</strong>${close}</header>
+    <div class="stats"><span>${escape(what)} under construction · ${escape(w.roads[v.seg].name)}</span></div>
+    <div class="rep">${bar(svg('building'),pct/100,'Progress')} ${SITE_STAGES[siteStage(v,w.t)]} · ${pct}%</div>
+    <div class="place-count">Ready around ${fmtDate(v.site.t1)}</div>`;
+  }
+  const place=VENUES[v.kind], open=isOpen(w,v,w.t);
   const residence=v.kind==='house' || v.kind==='apartment';
   const occupants=w.people.filter(p=>p.alive && p.mode==='at' && p.placeId===v.id);
   const hours=!residence && place.open!==null;

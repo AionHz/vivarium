@@ -263,7 +263,7 @@ export const GROUP_PRESETS: GroupPreset[] = [
     shift: {}, types: [40, 5, 0, 0, 55, 0], money: [50, 900], remote: 0 },
 ];
 
-function freeDwellings(w: WorldState): Place[] {
+export function freeDwellings(w: WorldState): Place[] {
   const used = new Map<number, number>();
   const seen = new Set<number>();
   for (const p of w.people) {
@@ -283,7 +283,7 @@ export function addGroup(w: WorldState, key: string, households: number): Group 
   // build an apartment block on a vacant lot when the town is full
   while (homes.length < households) {
     // housing goes on residential/downtown lots, never between factories
-    const lot = w.places.find((p) => p.vacantLot && p.zone !== 'I') ?? w.places.find((p) => p.vacantLot);
+    const lot = w.places.find((p) => p.vacantLot && !p.site && p.zone !== 'I') ?? w.places.find((p) => p.vacantLot && !p.site);
     if (!lot) break;
     buildOnLot(w, lot, 'apartment', `${pre.name.split(' ')[0]} Commons`);
     homes = freeDwellings(w);

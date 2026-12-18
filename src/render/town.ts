@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROAD_HALF } from '../sim/town.ts';
+import { siteFootprint, siteStage } from '../sim/growth.ts';
 import { makeRng, rand } from '../sim/rng.ts';
 import type { Place, WorldState } from '../sim/types.ts';
 import { buildBuilding, buildingEntrance, buildingFacing, carGeometry, paint, propGeometry, treeGeometry } from './assets.ts';
@@ -445,6 +446,7 @@ export function town(scene:T.Scene, w: WorldState) {
         else parts[0].push(g);
       }
     }
+    drawSites();
     for (const parts of cells.values()) {
       for (const [i,material] of [walls,windows,roofs].entries()) {
         if (!parts[i].length) continue;
@@ -454,6 +456,47 @@ export function town(scene:T.Scene, w: WorldState) {
         for (const g of parts[i]) g.dispose();
       }
     }
+  }
+  // Construction sites: dirt and foundation, then a timber frame, then a wrapped shell; cranes on apartment builds.
+  const siteMaterial=new T.MeshLambertMaterial({vertexColors:true});
+  let siteMesh:T.Mesh|undefined;
+  function drawSites() {
+    if (siteMesh) { scene.remove(siteMesh); siteMesh.geometry.dispose(); siteMesh=undefined; }
+    const parts:T.BufferGeometry[]=[];
+    const box=(x:number,y:number,z:number,sx:number,sy:number,sz:number,c:number)=>parts.push(paint(new T.BoxGeometry(sx,sy,sz).translate(x,y+sy/2,z),c));
+    for (const p of w.places) {
+      if (!p.site) continue;
+      const f=siteFootprint(p), stage=siteStage(p,w.t), floors=f.floors, H=floors*3;
+      box(f.x,0,f.z,f.w+6,.06,f.d+6,0x6f5e4c);                       // graded dirt
+      box(f.x,0,f.z,f.w,.45,f.d,0x9d9b95);                            // foundation
+      if (stage===0) { box(f.x+f.w/2+1.5,0,f.z,1.8,1.3,3.6,0xb5562a); continue; } // dumpster
+      if (stage===1) {
+        const wood=0xd3b27c;
+        for (let k=0;k<floors;k++) {
+          const y=.45+k*3;
+          for (const [ax,az,len,alongX] of [[f.x,f.z-f.d/2,f.w,true],[f.x,f.z+f.d/2,f.w,true],[f.x-f.w/2,f.z,f.d,false],[f.x+f.w/2,f.z,f.d,false]] as [number,number,number,boolean][]) {
+            const n=Math.max(2,Math.round(len/1.6));
+            for (let s=0;s<=n;s++) { const o=-len/2+len*s/n; box(alongX?ax+o:ax,y,alongX?az:az+o,.16,2.75,.16,wood); }
+            box(ax,y+2.75,az,alongX?len:.18,.18,alongX?.18:len,wood);
+          }
+          box(f.x,y+2.93,f.z,f.w,.08,f.d,0xb89462);                    // floor/ceiling deck
+        }
+      } else {
+        box(f.x,.45,f.z,f.w,H-.2,f.d,0xe8ebee);                         // house wrap
+        box(f.x,.25+H,f.z,f.w+.6,.35,f.d+.6,0xb38b57);                  // roof sheathing
+      }
+      if (p.site.kind==='apartment') {                                  // tower crane
+        const cx=f.x+f.w/2+3, top=H+14;
+        box(cx,0,f.z,1.4,top,1.4,0xe0b21b);
+        box(cx-8,top,f.z,30,.9,.9,0xe0b21b);
+        box(cx+7,top-1.6,f.z,3,1.6,2,0x8a8f96);                         // counterweight
+      }
+    }
+    if (!parts.length) return;
+    siteMesh=new T.Mesh(mergeGeometries(parts),siteMaterial);
+    siteMesh.castShadow=siteMesh.receiveShadow=true;
+    scene.add(siteMesh);
+    for (const g of parts) g.dispose();
   }
   sync();
   function residents() {
@@ -511,10 +554,15 @@ export function town(scene:T.Scene, w: WorldState) {
       const box = new T.Box3(), hit = new T.Vector3();
       let best:Place | undefined, distance=Infinity;
       for (const p of w.places) {
-        if (p.vacantLot) continue;
-        const h = p.outdoor || p.vacantLot ? .2 : p.floors*3.2 + 1.8;
-        const x=p.w/2,z=p.d/2;
-        box.min.set(p.x-x,0,p.z-z); box.max.set(p.x+x,h,p.z+z);
+        if (p.vacantLot && !p.site) continue;
+        if (p.site) {                                                    // bounds follow what is drawn at this stage
+          const f=siteFootprint(p), stage=siteStage(p,w.t), crane=stage>0 && p.site.kind==='apartment';
+          box.min.set(f.x-f.w/2-3,0,f.z-f.d/2-3);
+          box.max.set(f.x+f.w/2+(stage===0 ? 2.4 : crane ? 3.7 : 3),stage===0 ? 1.4 : crane ? f.floors*3+14 : f.h,f.z+f.d/2+3);
+        } else {
+          const h = p.outdoor ? .2 : p.floors*3.2 + 1.8;
+          box.min.set(p.x-p.w/2,0,p.z-p.d/2); box.max.set(p.x+p.w/2,h,p.z+p.d/2);
+        }
         if (ray.intersectBox(box,hit)) {
           const depth=ray.origin.distanceTo(hit);
           if (depth<distance) { best=p; distance=depth; }
