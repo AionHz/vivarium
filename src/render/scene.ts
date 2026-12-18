@@ -9,6 +9,7 @@ import { town } from './town.ts';
 import { city, type CityMap } from './city.ts';
 import { transit } from './transit.ts';
 import { streetLife } from './streets.ts';
+import { PLACES, DROPS, type Drop } from './places.ts';
 import { traffic } from './traffic.ts';
 import { precipitation } from './weather.ts';
 import { fireworks } from './fireworks.ts';
@@ -95,8 +96,10 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   // on-screen stick to move, Shift to hurry, drag to look). Buildings and water stop you; the sim keeps running.
   const eye=new T.PerspectiveCamera(70,1,.25,3000);
   eye.rotation.order='YXZ';
-  const walk={on:false,x:0,z:0,yaw:0,pitch:0,mx:0,mz:0,run:false,fogNear:0,fogFar:0,zoom:1};
-  const solid=(x:number,z:number)=>real ? real.solid(x,z) : x<minX || x>maxX || z<minZ || z>maxZ;
+  const walk={on:false,x:0,z:0,yaw:0,pitch:0,mx:0,mz:0,run:false,fogNear:0,fogFar:0,zoom:1,settle:null as Drop|null};
+  const solid=(x:number,z:number)=>real ? real.solid(x,z)
+    || !!life?.carAt(x,z) || real.traffic.carAt(x,z) || real.walkers.personAt(x,z) // walk collisions
+    : x<minX || x>maxX || z<minZ || z>maxZ;
   const stick=document.createElement('div');
   stick.className='walk-stick'; stick.hidden=true; stick.innerHTML='<span></span>';
   stick.setAttribute('aria-label','Move: drag the stick');
@@ -121,14 +124,35 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     }
     return [x,z];
   }
-  function setWalk(on:boolean) {
+  /** Lands a drop-zone walker once the buildings there have loaded, so the free-spot search can see them. */
+  function land() {
+    const d=walk.settle!;
+    if (real && !real.ready(d.x,d.z)) return;
+    [walk.x,walk.z]=freeSpot(d.x,d.z);
+    if (d.shore) {                              // out to the water's edge, toward the view
+      const L=Math.hypot(d.faceX-walk.x,d.faceZ-walk.z)||1, ux=(d.faceX-walk.x)/L, uz=(d.faceZ-walk.z)/L;
+      let o=0; while (o<800 && real?.land(walk.x+ux*(o+6),walk.z+uz*(o+6))) o+=2;
+      [walk.x,walk.z]=freeSpot(walk.x+ux*o,walk.z+uz*o);
+    }
+    walk.yaw=Math.atan2(-(d.faceX-walk.x),-(d.faceZ-walk.z));   // forward is (−sin yaw, −cos yaw)
+    outlook(d.shore);
+    walk.settle=null;
+  }
+  /** Street-level haze; at a waterfront the view opens up across the water to the far shore's skyline. */
+  function outlook(wide:boolean) {
+    haze.near=wide ? 2500 : 260; haze.far=wide ? 24000 : 1500;   // wide: a clear day across the harbour (St. George to the Battery is 8 km)
+    eye.far=wide ? 20000 : 3000; eye.updateProjectionMatrix();
+  }
+  function setWalk(on:boolean,to?:Drop) {
+    if (on && walk.on && to) { walk.x=to.x; walk.z=to.z; walk.settle=to; return; }
     if (on===walk.on) return;
     walk.on=on; controls.enabled=!on; hideTip();
     const touch=matchMedia('(pointer: coarse)').matches;
     stick.hidden=!on || !touch; hint.hidden=!on;
     root.classList.toggle('walking',on);
     document.querySelector('[data-action="walk"]')?.setAttribute('aria-pressed',String(on));
-    if (on) {
+    if (on && to) { walk.x=to.x; walk.z=to.z; walk.settle=to; walk.pitch=-.03; }
+    else if (on) {
       // start on the nearest street, at the kerb, looking along it
       let bd=Infinity, sx=focusPoint.x, sz=focusPoint.z, yaw=orbit.z;
       for (const r of w.roads) {
@@ -143,8 +167,11 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
           bd=d; sx=px+nx*o; sz=pz+nz*o; yaw=Math.atan2(-dx,-dz);
         }
       }
-      [walk.x,walk.z]=freeSpot(bd<300 ? sx : focusPoint.x,bd<300 ? sz : focusPoint.z);
-      if (bd>=300) {                            // no simulated street here (outer boroughs): face the longest clear view
+      // outer boroughs: the nearest street from the map tiles, on its sidewalk, looking along it
+      const st=bd>=300 ? real?.walkers.street(focusPoint.x,focusPoint.z) : undefined;
+      if (st) { sx=st.x; sz=st.z; yaw=st.yaw; }
+      [walk.x,walk.z]=freeSpot(bd<300 || st ? sx : focusPoint.x,bd<300 || st ? sz : focusPoint.z);
+      if (bd>=300 && !st) {                     // no street loaded here yet: face the longest clear view
         let far=-1;
         for (let k=0;k<24;k++) {
           const a=k/24*Math.PI*2, fx=-Math.sin(a), fz=-Math.cos(a);
@@ -153,10 +180,13 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
         }
       }
       walk.yaw=yaw; walk.pitch=-.03;
-      walk.zoom=input.zoom; walk.fogNear=haze.near; walk.fogFar=haze.far; haze.near=260; haze.far=1500;
+    }
+    if (on) {
+      walk.zoom=input.zoom; walk.fogNear=haze.near; walk.fogFar=haze.far; outlook(false);
       hint.innerHTML=touch ? '<strong>Walking</strong><span>Left stick to move · drag to look · tap people to meet them</span><button data-action="walk-exit">Exit</button>'
         : '<strong>Walking</strong><span>WASD or arrows to move · Shift to hurry · drag to look · Esc to exit</span><button data-action="walk-exit">Exit</button>';
     } else {
+      walk.settle=null;
       haze.near=walk.fogNear; haze.far=walk.fogFar;
       center({x:walk.x,z:walk.z}); input.zoom=walk.zoom; input.updateProjectionMatrix();
     }
@@ -238,6 +268,65 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   resize(); overview(true); window.addEventListener('resize',resize);
   const tip=document.createElement('div');
   tip.className='glass tooltip'; tip.hidden=true; root.append(tip);
+  // ---- place names on the map: the drop zones always, boroughs from afar, landmarks, and neighbourhoods up close
+  const tags=document.createElement('div'); tags.className='place-tags';
+  type Tag={el:HTMLButtonElement; x:number; z:number; tier:number; w:number; h:number};
+  const tagList:Tag[]=[], spot=new T.Vector3();
+  function flyTo(x:number,z:number,metres:number) {
+    state.follow=false; center({x,z});
+    input.zoom=T.MathUtils.clamp(Math.min(width,height)/metres,controls.minZoom,controls.maxZoom);
+    input.updateProjectionMatrix();
+  }
+  if (real && map) {
+    canvas.after(tags);
+    const add=(name:string,x:number,z:number,tier:number,metres:number,kind:string)=>{
+      const el=document.createElement('button');
+      el.className='place-tag '+kind; el.textContent=name; el.hidden=true; el.title='Go to '+name;
+      el.addEventListener('click',()=>flyTo(x,z,metres));
+      tags.append(el); tagList.push({el,x,z,tier,w:0,h:0});
+    };
+    for (const p of PLACES) add(p.name,p.x,p.z,p.star ? 0 : p.kind==='borough' ? 1 : 2,p.view,p.star ? 'star' : p.kind);
+    const named=new Set(PLACES.map(p=>p.name.toLowerCase()));
+    for (const [name,x,z] of map.labels) if (!named.has(name.toLowerCase())) add(name,x,z,3,1800,'hood');
+    tagList.sort((a,b)=>a.tier-b.tier);       // earlier tags win when two would overlap
+  }
+  /** Puts each place name over its spot, hiding the ones that don't fit this zoom or would cover a more important one. */
+  function placeTags() {
+    tags.hidden=walk.on;
+    if (walk.on || !tagList.length) return;
+    const metres=Math.min(width,height)/camera.zoom, boxes:number[]=[];
+    for (const t of tagList) {
+      let show=metres>260 && (t.tier===0 || (t.tier===1 ? metres>7000 : t.tier===2 ? metres<40000 : metres<9000 && !phone.matches));
+      if (show) {
+        spot.set(t.x,0,t.z).project(camera);
+        let sx=(spot.x+1)/2*width, sy=(1-spot.y)/2*height, away='';
+        if (!t.w) { t.el.hidden=false; t.w=t.el.offsetWidth+(t.tier===0 ? 16 : 0); t.h=t.el.offsetHeight; }
+        const inside=sx>=t.w/2+4 && sx<=width-t.w/2-4 && sy>=t.h/2+4 && sy<=height-t.h/2-4;
+        if (!inside && t.tier===0) {
+          // a drop zone off the screen: keep it at the edge, pointing the way
+          const a=Math.atan2(sy-height/2,sx-width/2);
+          away='→↘↓↙←↖↑↗'[(Math.round(a/(Math.PI/4))+8)%8];
+          const top=phone.matches ? 150 : 118, bottom=phone.matches ? 90 : 64, left=phone.matches ? 12 : 70;
+          sx=T.MathUtils.clamp(sx,t.w/2+left,width-t.w/2-12); sy=T.MathUtils.clamp(sy,t.h/2+top,height-t.h/2-bottom);
+        }
+        if (t.el.dataset.away!==away) t.el.dataset.away=away;
+        if (!inside && !away) show=false;
+        else {
+          const x0=sx-t.w/2;
+          let y0=sy-t.h/2;
+          const clash=()=>{
+            for (let i=0;i<boxes.length;i+=4) if (x0<boxes[i+2]+6 && x0+t.w+6>boxes[i] && y0<boxes[i+3]+3 && y0+t.h+3>boxes[i+1]) return true;
+            return false;
+          };
+          // edge pointers stack instead of hiding each other
+          if (away) for (let k=0;k<4 && clash();k++) y0+=(sy>height/2 ? -1 : 1)*(t.h+6);
+          if (clash()) show=false;
+          if (show) { boxes.push(x0,y0,x0+t.w,y0+t.h); t.el.style.transform=`translate(${x0.toFixed(1)}px,${y0.toFixed(1)}px)`; }
+        }
+      }
+      if (t.el.hidden===show) t.el.hidden=!show;
+    }
+  }
   type TruckHit={kind:'truck'; name:string; detail:string};
   function hit(x:number,y:number,touch=false):Selection|TruckHit {
     pointer.set(x/width*2-1,1-y/height*2);
@@ -314,6 +403,10 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     state, sync, frameSelection, beforeStep:crowd.beforeStep,
     overview,
     get walking() { return walk.on; },
+    /** where "walk around" can drop you (real maps only) */
+    drops:real ? DROPS : [],
+    /** the borough under the view (or the walker), 0 off land or on the small-town map */
+    borough() { const p=walk.on ? walk : focusPoint; return real ? real.borough(p.x,p.z) : 0; },
     walk:setWalk,
     /** keyboard movement: x right, z back, each −1…1 */
     steer(x:number,z:number,run:boolean) { if (stickId<0) { walk.mx=x; walk.mz=z; walk.run=run; } },
@@ -356,13 +449,14 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       if (stepped || lodChanged) landscape.update(w.weather.snowDepth,lights,near,w.t,dark);
       if (lodChanged) lastShadow=-1;
       landscape.mood(state.mode==='mood');
-      if (walk.on) stroll(frame);
+      if (walk.on) { if (walk.settle) land(); stroll(walk.settle ? 0 : frame); }
       shadow();
       const around=walk.on ? eye.position : focusPoint;
       const radius=walk.on ? 480 : 40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
       crowd.draw(alpha,walk.on ? .02 : 1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow && !walk.on,around,radius);
       vehicles.draw(alpha);
       life?.draw(alpha,dt,around,radius); trains?.draw(dt,around,walk.on ? 1500 : radius);
+      real?.traffic.draw(dt,around,radius); real?.walkers.draw(dt,around,radius);   // the outer boroughs' streets, streamed with the tiles
       real?.view(around.x,around.z,walk.on ? 1500 : radius);
       if (walk.on) { /* the walker moves the view, not the map camera */ }
       else if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
@@ -376,6 +470,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       const burst=show(dt,camera.zoom*renderer.getPixelRatio());
       hemi.intensity=hemiBase+burst*.5*dark;
       weather(w.weather,dt,around,walk.on ? 90 : Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
+      placeTags();
       renderer.render(scene,walk.on ? eye : camera);
     },
   };

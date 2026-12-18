@@ -307,15 +307,16 @@ for line in open(os.path.join(RAW, 'nyc.geojsonseq')):
         if hw in ('footway', 'path', 'cycleway') and p.get('footway') in ('sidewalk', 'crossing'): continue
         pts = [proj(c) for c in g['coordinates']]
         one = p.get('oneway')
+        oneway = one in ('yes', '1', 'true', '-1') or (one is None and (hw.startswith('motorway') or p.get('junction') == 'roundabout'))
         if one == '-1': pts.reverse()                      # one-way against the drawing direction
         mx, mz = pts[len(pts) // 2]
         if not (X0 < mx < X1 and Z0 < mz < Z1) or (boro_at(mx, mz) != 1 and from_manhattan(mx, mz) > 1500 and p.get('bridge') != 'yes'):
             if ROAD[hw][1] < 5 and p.get('service') not in ('driveway', 'parking_aisle', 'drive-through') and (nyc_at(mx, mz) or p.get('bridge') == 'yes'):
                 if not (X0 < mx < X1 and Z0 < mz < Z1 and p.get('bridge') == 'yes'):
-                    far_roads.append({'hw': hw, 'pts': pts, 'bridge': p.get('bridge') == 'yes', 'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes'))})
+                    far_roads.append({'hw': hw, 'oneway': oneway, 'pts': pts, 'bridge': p.get('bridge') == 'yes', 'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes'))})
             continue
         roads.append({'hw': hw, 'pts': pts, 'name': p.get('name') or '', 'bridge': p.get('bridge') == 'yes',
-                      'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes')), 'oneway': one in ('yes', '1', 'true', '-1') or (one is None and (hw.startswith('motorway') or p.get('junction') == 'roundabout'))})
+                      'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes')), 'oneway': oneway})
         continue
     if gt in ('Polygon', 'MultiPolygon'):
         kind = next((v for (k, val), v in GREEN.items() if p.get(k) == val), None)
@@ -509,6 +510,8 @@ for b in far_buildings:
         roof = [1, round_h(min(.32 * math.sqrt(b['area']), 3.2, (h - b['base']) * .4)), -1]
     tiles[tkey(*b['c'])]['buildings'].append([style_of(p, h), round_h(b['base']), round_h(h), colour(p.get('building:colour') or p.get('colour')),
                                               colour(p.get('roof:colour')), [packf(r) for r in b['rings']], roof])
+# Parallel bit strings keep the existing tile payloads cacheable. Each bit indexes a packed road.
+directions = collections.defaultdict(list)
 for r in far_roads:
     w_, cls = ROAD[r['hw']]
     if r['lanes'] and cls in (1, 2, 3): w_ = max(w_ * .6, min(w_ * 1.4, r['lanes'] * 3.4 + 4))
@@ -518,12 +521,31 @@ for r in far_roads:
         if not pts or q != pts[-1]: pts.append(q)
     if len(pts) < 2: continue
     mx, mz = pts[len(pts) // 2]
+    directions[tkey(mx, mz)].append('1' if r['oneway'] else '0')
     tiles[tkey(mx, mz)]['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (min(15, int(r['lanes'] or 0)) << 5), 0, packf(pts)])
 for g in far_green: tiles[tkey(*centroid(g['rings'][0]))]['green'].append([g['kind'], [packf(r) for r in g['rings']]])
 for w in far_water: tiles[tkey(*centroid(w['rings'][0]))]['water'].append([0, [packf(r) for r in w['rings']]])
 far_signs = signs([s_ for s_ in shops if not (boro_at(s_[0], s_[1]) == 1 or (X0 < s_[0] < X1 and Z0 < s_[1] < Z1 and from_manhattan(s_[0], s_[1]) < 1200))],
                   far_buildings, far_roads)
 for sg in far_signs: tiles[tkey(sg[0], sg[1])]['shops'].append(sg)
+# Carry junctions across tile cuts. The same intersection can have only one arm in a given tile.
+def seam_junctions(city, tiles):
+    nodes = {}
+    def collect(records, scale, owner):
+        for cls, width, flags, _, pts in records:
+            if cls < 1 or cls > 4 or flags & 1: continue
+            x = z = 0
+            for k in range(0, len(pts), 2):
+                x += pts[k]; z += pts[k + 1]
+                key = (round(x * scale), round(z * scale))
+                entry = nodes.setdefault(key, [owner, 0, 0])
+                if owner != entry[0]: entry[0] = None
+                entry[1] += 1 if k == 0 or k == len(pts) - 2 else 2
+                entry[2] = max(entry[2], width)
+    collect(city['roads'], Q, 'core')
+    for owner, tile in tiles.items(): collect(tile['roads'], QF, owner)
+    return [[x, z, width] for (x, z), (owner, count, width) in nodes.items() if owner is None and count >= 3]
+
 out_dir = os.path.join(REPO, 'public/maps/nyc')
 os.makedirs(out_dir, exist_ok=True)
 for fn in os.listdir(out_dir): os.remove(os.path.join(out_dir, fn))
@@ -532,7 +554,9 @@ for (i, j), t in sorted(tiles.items()):
     if not (t['buildings'] or t['roads']): continue
     with open(os.path.join(out_dir, f'{i}_{j}.json'), 'w') as fh: json.dump(t, fh, separators=(',', ':'))
     index.append([i, j, len(t['buildings'])])
-with open(os.path.join(out_dir, 'index.json'), 'w') as fh: json.dump({'tile': TILE, 'tiles': index}, fh, separators=(',', ':'))
+with open(os.path.join(out_dir, 'index.json'), 'w') as fh:
+    json.dump({'tile': TILE, 'tiles': index, 'oneway': {f'{i},{j}': ''.join(bits) for (i, j), bits in directions.items()},
+               'junctions': seam_junctions(city, tiles)}, fh, separators=(',', ':'))
 print(f'tiles {len(index)}: buildings {len(far_buildings)} roads {len(far_roads)} green {len(far_green)} water {len(far_water)} signs {len(far_signs)}', file=sys.stderr)
 
 # ---------------------------------------------------------------- street graph (sim)

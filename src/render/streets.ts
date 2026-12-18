@@ -28,7 +28,7 @@ const PAINT = [0xc5c9cc, 0x1b1d21, 0x262d36, 0x364c63, 0xb94740, 0x66776f, 0xe4e
 const CLOTHES = [0x1d2026, 0x2b3240, 0x3a3f47, 0x5d6670, 0x8a7766, 0x6b2f2f, 0x2f4f6b, 0xc8c2b6, 0x46523f, 0x9b3b45, 0x1d2026, 0x374458];
 const SKIN = [0xf1c9a5, 0xe0ac7e, 0xc68863, 0x8d5a3b, 0x5c3a24, 0xf5d5bc];
 // Staten Island Ferry: Whitehall (Manhattan) to St. George, about 25 minutes, west of Governors Island
-const FERRY: [number, number][] = [[-2336, 6296], [-2650, 6750], [-3800, 7900], [-5000, 9500], [-6300, 11300], [-7268, 12691]];
+const FERRY: [number, number][] = [[-2311, 6434], [-2293, 6562], [-2650, 6750], [-3800, 7900], [-5000, 9500], [-6300, 11300], [-7110, 12572], [-7233, 12626]];
 
 const enum Kind { Car, Taxi, Truck, Bus }
 const LEN = [4.4, 4.4, 7.4, 12.2];
@@ -46,6 +46,28 @@ const hash = (n: number) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453
 function signal(t: number, stop: Stop) {
   const ph = (((t + stop.offset) % CYCLE) + CYCLE) % CYCLE / CYCLE;
   return stop.major ? (ph < .55 ? 0 : ph < .59 ? 1 : 2) : (ph >= .62 && ph < .93 ? 0 : ph >= .62 && ph < .97 ? 1 : 2);
+}
+
+const hourShare = (table: number[], t: number) => {
+  const m = minuteOfDay(t) / 60, h = Math.floor(m) % 24, f = m - Math.floor(m);
+  const weekend = dow(t) === 0 || dow(t) === 6;
+  return (table[h] * (1 - f) + table[(h + 1) % 24] * f) * (weekend ? (table === WALK ? .85 : .7) : 1);
+};
+
+export const trafficShare = (t: number) => hourShare(DRIVE, t);
+export const walkShare = (t: number) => hourShare(WALK, t);
+export { CLOTHES, SKIN };
+
+// Test exactly the visible instances. Local +Z is the vehicle's long axis. Ignore elevated decks.
+export function carFootprint(fleet: Crowd, x: number, z: number, length = 4.4) {
+  const { count, instanceMatrix: { array: a } } = fleet.mesh;
+  for (let i = 0; i < count * 16; i += 16) {
+    const dx = x - a[i + 12], dz = z - a[i + 14];
+    if (a[i + 13] > 2 || Math.abs(dx) > 7 || Math.abs(dz) > 7) continue;
+    if (Math.abs(dx * a[i + 8] + dz * a[i + 10]) <= length / 2 + .4 &&
+        Math.abs(dx * a[i] + dz * a[i + 2]) <= (length > 5 ? 1.65 : 1.4)) return true;
+  }
+  return false;
 }
 
 export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
@@ -110,9 +132,14 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   }));
 
   // ---------------------------------------------------------------- lanes
+  const laneCount = (k: Stroke) => {
+    if (k.cls === 1) return k.oneway ? 1 : 2;
+    return k.oneway ? T.MathUtils.clamp(Math.round((k.width - 1.4) / 3.3), 1, 5)
+      : T.MathUtils.clamp(Math.round((k.width - 4) / 3.3), 2, 6);
+  };
   const lanes: Lane[] = [];
   roads.forEach((k, i) => {
-    const total = k.cls === 1 ? (k.oneway ? 1 : 2) : Math.max(2, Math.min(k.oneway ? 5 : 6, Math.round((k.width - 4) / 3.3)));
+    const total = laneCount(k);
     const v0 = k.cls === 3 ? 20 : k.cls === 2 ? 11 : 8.5;                    // m/s: highway, avenue (25 mph limit), side street
     const dirs: (1 | -1)[] = k.oneway ? [1] : [1, -1];
     for (const dir of dirs) {
@@ -155,7 +182,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   // length (6.3 m) per space, with gaps for hydrants, driveways, bus stops and the no-standing zone before each corner.
   const curbOf = roads.map((k, i) => {
     if (k.cls !== 1 && k.cls !== 2) return 0;
-    const total = k.cls === 1 ? (k.oneway ? 1 : 2) : Math.max(2, Math.min(k.oneway ? 5 : 6, Math.round((k.width - 4) / 3.3)));
+    const total = laneCount(k);
     const n = k.oneway ? total : Math.max(1, Math.floor(total / 2));
     const outer = k.oneway ? (n - 1) / 2 * 3.2 : (n - .5) * 3.2, side = k.width / 2 - 1.25;
     return side - outer >= 2.6 && !lanes.some(l => l.way === i && l.bus) ? side : 0;
@@ -206,11 +233,6 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   const unseen = (x: number, z: number) => (x - fx) ** 2 + (z - fz) ** 2 > hidden * hidden;
   const near = (b: { minX: number; maxX: number; minZ: number; maxZ: number }, x: number, z: number, R: number) =>
     Math.max(b.minX - x, 0, x - b.maxX) ** 2 + Math.max(b.minZ - z, 0, z - b.maxZ) ** 2 < R * R;
-  const hourShare = (table: number[], t: number) => {
-    const m = minuteOfDay(t) / 60, h = Math.floor(m) % 24, f = m - Math.floor(m);
-    const weekend = dow(t) === 0 || dow(t) === 6;
-    return (table[h] * (1 - f) + table[(h + 1) % 24] * f) * (weekend ? (table === WALK ? .85 : .7) : 1);
-  };
   const newCar = (lane: Lane, u: number, v: number, act: number): Car => {
     const r = Math.random(), taxi = .14 + .3 * act;
     const kind = lane.bus && r < .05 ? Kind.Bus : r < .05 + .12 ? Kind.Truck : r < .17 + taxi ? Kind.Taxi : Kind.Car;
@@ -254,7 +276,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
       const want = 2 + Math.max(0, c.v * 1.3 + c.v * (c.v - vl) / (2 * Math.sqrt(1.6 * 2.5)));
       const acc = 1.6 * (1 - (c.v / lane.v0) ** 4 - (want / Math.max(.2, gap)) ** 2);
       c.v = Math.max(0, c.v + Math.max(-8, acc) * dt);
-      c.u += c.v * dt;
+      c.u += Math.min(c.v * dt, Math.max(0, gap));
       c.lat += (lane.off - c.lat) * Math.min(1, dt * 1.5);
     }
     // cars past the end carry on into the next block, or leave the map
@@ -263,15 +285,25 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
       at(roads[lane.way], lane.dir > 0 ? roads[lane.way].L : 0, 0, P);
       if (c.leaving && unseen(P.x, P.z)) continue;                // turns off out of sight; near you it drives on
       const options = lane.next.filter(j => lanes[j].active);
-      if (!options.length) continue;
+      // Wait at a blocked exit or a visible dead end. Never discard a car in the viewer's street.
+      if (!options.length) {
+        if (unseen(P.x, P.z)) continue;
+        c.u = lane.L; c.v = 0; cars.unshift(c); break;
+      }
       const to = lanes[options[Math.floor(Math.random() * options.length)]];
+      if (to.cars.length && to.cars[to.cars.length - 1].u < c.u - lane.L + 8) {
+        c.u = lane.L; c.v = 0; cars.unshift(c); break;
+      }
       c.u -= lane.L; c.stop = 0;
-      if (to.cars.length && to.cars[to.cars.length - 1].u < c.u + 8) continue;
       to.cars.push(c);
     }
   }
 
   return {
+    carAt(x: number, z: number) {
+      return fleets.some((f, i) => carFootprint(f, x, z, LEN[i])) ||
+        parked.some((f, i) => carFootprint(f, x, z, i ? LEN[Kind.Truck] : LEN[Kind.Car]));
+    },
     sync() { /* street life is drawn, not simulated */ },
     pick: () => null,
     headlights(d: number) { paint.emissiveIntensity = d * 2.4; },

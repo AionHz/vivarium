@@ -1,7 +1,11 @@
 import * as T from 'three';
+import { landmarks, replacesLandmark } from './landmarks.ts';
 import { foliage, minuteOfDay } from '../sim/calendar.ts';
 import type { Place, Weather, WorldState } from '../sim/types.ts';
 import { waterTowerGeometry } from './assets.ts';
+import { signAtlas, SIGN_ASPECT } from './signs.ts';
+import { boroughTraffic } from './boroughtraffic.ts';
+import { boroughPeople } from './boroughpeople.ts';
 import type { StreetInput, Way } from './streets.ts';
 import type { TransitInput } from './transit.ts';
 
@@ -270,7 +274,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // ---------------------------------------------------------------- streets and bridges
   const landBoxes = land.map(r => bbox(r[0]));
   const onLand = (x: number, z: number) => land.some((rings, k) => { const b = landBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, rings); });
-  const roads = map.roads.map(([cls, width, flags, name, pts]) => ({ cls, width, bridge: (flags & 1) > 0, layer: (flags >> 1) & 7, oneway: (flags & 16) > 0, lanes: (flags >> 5) & 15, name: map.names[name], pts: unpack(pts, q) }));
+  const decodeRoads = (data: CityMap['roads'], grid: number, bits?: string) =>
+    data.map(([cls, width, flags, name, packed], i) => {
+      const oneway = !!(flags & 16) || bits?.[i] === '1', lanes = (flags >> 5) & 15;
+      // OSM represents each carriageway separately. Don't add two parking lanes to each half of a divided road.
+      if (oneway && cls >= 2 && cls <= 3) width = Math.min(width, (lanes || (width > 15 ? 3 : 1)) * 3.4 + 1.4);
+      if (cls === 0) width = Math.min(width, 4.5);
+      return { cls, width, bridge: !!(flags & 1), layer: (flags >> 1) & 7, oneway, lanes,
+        name: bits === undefined ? map.names[name] : '', pts: unpack(packed, grid) };
+    });
+  const roads = decodeRoads(map.roads, q);
   // Each named water crossing rises to its real deck height over the water and ramps down over its approaches.
   const crossings = new Map<string, { wet: T.Vector2[]; deck: number }>();
   for (const r of roads) {
@@ -282,67 +295,175 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       for (let k = 0; k <= n; k++) { const p = a.clone().lerp(b, k / n); if (!onLand(p.x, p.y)) c.wet.push(p); }
     }
   }
-  const bridgeEnds = new Map<string, number>();
-  const endKey = (p: T.Vector2) => `${Math.round(p.x)},${Math.round(p.y)}`;
-  for (const r of roads) if (r.bridge) for (const p of [r.pts[0], r.pts.at(-1)!]) bridgeEnds.set(endKey(p), (bridgeEnds.get(endKey(p)) ?? 0) + 1);
-  const heightAt = (r: typeof roads[number], p: T.Vector2, along: number, length: number) => {
-    if (!r.bridge) return 0;
-    const c = crossings.get(r.name);
-    if (c && c.wet.length) {
-      let d = Infinity;
-      for (const s of c.wet) d = Math.min(d, s.distanceToSquared(p));
-      const ramp = Math.max(250, c.deck * 9);
-      return c.deck * T.MathUtils.smootherstep(1 - Math.sqrt(d) / ramp, 0, 1);
+  const seams = new Map<number, number>();
+  const markings = (roads: ReturnType<typeof decodeRoads>) => {
+    // ---------------------------------------------------------------- road markings (NYC DOT standard)
+    // two-way streets: double yellow centre line; lane lines: 10 ft white dashes with 30 ft gaps; high-visibility
+    // "ladder" crosswalks and stop bars at every junction; a pale concrete curb along each edge
+    const paint = new Soup();
+    const jkey = (p: T.Vector2) => p.x * 100000 + p.y;
+    const degree = new Map<number, number>(), jwidth = new Map<number, number>();
+    const minor = new Set<number>();
+    for (const r of roads) if (r.cls <= 4 && !r.bridge) r.pts.forEach((p, i) => {
+      const k = jkey(p), n = (i > 0 ? 1 : 0) + (i < r.pts.length - 1 ? 1 : 0);
+      if (r.cls === 0) { minor.add(k); return; }
+      degree.set(k, (degree.get(k) ?? (seams.has(k) ? 3 : 0)) + n);
+      jwidth.set(k, Math.max(jwidth.get(k) ?? seams.get(k) ?? 0, r.width / 2));
+    });
+    const WHITE = new T.Color(0xe9e7df), YELLOW = new T.Color(0xe0b53a), CURB = new T.Color(0xb3afa6);
+    for (const r of roads) {
+      if (r.cls < 1 || r.cls > 3 || r.bridge || r.width < 6) continue;
+      const pts = r.pts, cum = [0];
+      for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+      const total = cum.at(-1)!, half = r.width / 2, y = ROAD_Y[r.cls] + .008;
+      if (total < 8) continue;
+      /** a painted strip from s0 to s1 along the road, centred `off` metres right of travel, `hw` half wide */
+      const strip = (s0: number, s1: number, off: number, hw: number, c: T.Color) => {
+        for (let i = 1; i < pts.length; i++) {
+          const a0 = Math.max(s0, cum[i - 1]), a1 = Math.min(s1, cum[i]);
+          if (a1 - a0 < .05) continue;
+          const a = pts[i - 1], b = pts[i], L = cum[i] - cum[i - 1], dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, rx = -dz, rz = dx;
+          const x0 = a.x + dx * (a0 - cum[i - 1]) + rx * off, z0 = a.y + dz * (a0 - cum[i - 1]) + rz * off;
+          const x1 = x0 + dx * (a1 - a0), z1 = z0 + dz * (a1 - a0);
+          const v = paint.vert(x0 - rx * hw, y, z0 - rz * hw, 0, 1, 0, c);
+          paint.vert(x0 + rx * hw, y, z0 + rz * hw, 0, 1, 0, c);
+          paint.vert(x1 + rx * hw, y, z1 + rz * hw, 0, 1, 0, c);
+          paint.vert(x1 - rx * hw, y, z1 - rz * hw, 0, 1, 0, c);
+          paint.i.push(v, v + 1, v + 2, v, v + 2, v + 3);
+        }
+      };
+      // junctions along this road, and the stretches kept clear of lane paint around them
+      const js: [number, number][] = [];
+      pts.forEach((p, i) => { const k = jkey(p); if ((degree.get(k) ?? 0) >= 3) js.push([cum[i], jwidth.get(k)!]); });
+      const clear: [number, number][] = js.map(([sj, jw]) => [sj - jw - 6, sj + jw + 6]);
+      // A driveway interrupts the curb, but does not warrant a zebra crossing.
+      pts.forEach((p, i) => { if (minor.has(jkey(p))) clear.push([cum[i] - 3, cum[i] + 3]); });
+      // At an unresolved tile boundary keep paint back from the adjoining carriageway.
+      if (degree.get(jkey(pts[0])) === 1) clear.push([-1, half + 2]);
+      if (degree.get(jkey(pts.at(-1)!)) === 1) clear.push([total - half - 2, total + 1]);
+      /** paint [s0,s1] minus the clear zones, as dashes (dash, gap) or solid */
+      const run = (off: number, hw: number, c: T.Color, dash = 0, gap = 0) => {
+        const step = dash ? dash + gap : 0;
+        for (let s0 = 0; s0 < total; s0 += step || total) {
+          const s1 = dash ? s0 + dash : total;
+          let segs: [number, number][] = [[s0, Math.min(s1, total)]];
+          for (const [c0, c1] of clear) segs = segs.flatMap(([a, b]) => b <= c0 || a >= c1 ? [[a, b]] : [[a, c0], [c1, b]].filter(([x0, x1]) => x1 - x0 > .3) as [number, number][]);
+          for (const [a, b] of segs) strip(a, b, off, hw, c);
+        }
+      };
+      const lanes = r.lanes || (r.cls === 1 ? (r.oneway ? 1 : 2) : Math.max(1, Math.round((r.width - 2) / 3.4))), lw = (r.width - 1) / lanes;
+      if (r.oneway) {
+        for (let k = 1; k < lanes; k++) run(-half + .5 + k * lw, .06, WHITE, 3, 9);
+      } else {
+        run(-.16, .06, YELLOW); run(.16, .06, YELLOW);
+        const side = Math.max(1, Math.floor(lanes / 2)), sw = (half - .5) / side;
+        for (let k = 1; k < side; k++) for (const sg of [-1, 1]) run(sg * k * sw, .06, WHITE, 3, 9);
+      }
+      if (r.cls === 3) for (const sg of [-1, 1]) run(sg * (half - .6), .07, WHITE);
+      for (const sg of [-1, 1]) run(sg * (half - .12), .14, CURB);
+      // ladder crosswalks across the whole roadway, and a stop bar for the lanes coming in
+      if (r.cls === 3) continue;
+      for (const [sj, jw] of js) for (const sg of [-1, 1]) {
+        // Two closely spaced nodes of a divided avenue form a single junction. Paint only the outside approaches.
+        if (js.some(([other, width]) => (other - sj) * sg > 0 && (other - sj) * sg < jw + width + 11)) continue;
+        const near = sj + sg * (jw + 1), far = sj + sg * (jw + 4.2);
+        if (Math.min(near, far) < 0 || Math.max(near, far) > total) continue;
+        if (total < jw + 6 + half && (sg > 0 ? sj === 0 : sj === total)) continue;
+        for (let u = -half + .7; u <= half - .5; u += 1.2) strip(Math.min(near, far), Math.max(near, far), u, .3, WHITE);
+        const bar = sj + sg * (jw + 5);
+        if (sg < 0) strip(bar - .25, bar + .25, r.oneway ? 0 : half / 2, r.oneway ? half - .3 : half / 2 - .3, WHITE);
+        else if (!r.oneway) strip(bar - .25, bar + .25, -half / 2, half / 2 - .3, WHITE);
+      }
     }
-    // overpasses and viaducts: a storey per layer, ramped where the bridge meets the ground
-    const H = 5.5 * Math.max(1, r.layer), ramp = 45;
-    const startFree = (bridgeEnds.get(endKey(r.pts[0])) ?? 0) < 2, endFree = (bridgeEnds.get(endKey(r.pts.at(-1)!)) ?? 0) < 2;
-    let k = 1;
-    if (startFree) k = Math.min(k, along / ramp);
-    if (endFree) k = Math.min(k, (length - along) / ramp);
-    return H * T.MathUtils.smoothstep(k, 0, 1);
+    return paint;
   };
-  const street = new Soup(), decks = new Soup();
-  for (const r of roads) {
-    if (r.pts.length < 2) continue;
-    let length = 0;
-    for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
-    const s = r.bridge ? decks : street, half = r.width / 2, base = ROAD_Y[r.cls];
-    col.setHex(ROAD[r.cls]);
-    if (r.bridge) col.multiplyScalar(1.08);
-    let along = 0;
-    for (let i = 1; i < r.pts.length; i++) {
-      const a = r.pts[i - 1], b = r.pts[i], L = a.distanceTo(b);
-      if (L < .01) continue;
-      // split long bridge segments so the deck can follow its ramp
-      const parts = r.bridge ? Math.max(1, Math.ceil(L / 25)) : 1;
-      const dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, nx = -dz * half, nz = dx * half;
-      for (let k = 0; k < parts; k++) {
-        const t0 = k / parts, t1 = (k + 1) / parts;
-        const p0 = a.clone().lerp(b, t0), p1 = a.clone().lerp(b, t1);
-        // stretch each piece by half a width so corners overlap instead of leaving notches
-        const e0 = k === 0 ? Math.min(half, 6) : 0, e1 = k === parts - 1 ? Math.min(half, 6) : 0;
-        const x0 = p0.x - dx * e0, z0 = p0.y - dz * e0, x1 = p1.x + dx * e1, z1 = p1.y + dz * e1;
-        const y0 = base + heightAt(r, p0, along + L * t0, length), y1 = base + heightAt(r, p1, along + L * t1, length);
-        const u0 = along + L * t0 - e0, u1 = along + L * t1 + e1;
-        const v = [s.vert(x0 + nx, y0, z0 + nz, 0, 1, 0, col, u0, 1, half), s.vert(x0 - nx, y0, z0 - nz, 0, 1, 0, col, u0, -1, half),
-          s.vert(x1 - nx, y1, z1 - nz, 0, 1, 0, col, u1, -1, half), s.vert(x1 + nx, y1, z1 + nz, 0, 1, 0, col, u1, 1, half)];
-        // y of (v1-v0)×(v2-v0) decides which winding faces up
-        const ay = (-2 * nz) * (x1 - nx - x0 - nx) - (-2 * nx) * (z1 - nz - z0 - nz);
-        if (ay >= 0) s.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else s.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
-        if (r.bridge && Math.max(y0, y1) > 1.5) {          // deck edge girders
-          tmp.setHex(0x6c6f73);
-          for (const side of [1, -1]) {
-            const sx = nx * side, sz = nz * side, nn = Math.hypot(sx, sz) || 1;
-            const g = [s.vert(x0 + sx, y0 - 1.6, z0 + sz, sx / nn, 0, sz / nn, tmp), s.vert(x1 + sx, y1 - 1.6, z1 + sz, sx / nn, 0, sz / nn, tmp),
-              s.vert(x1 + sx, y1 + .5, z1 + sz, sx / nn, 0, sz / nn, tmp), s.vert(x0 + sx, y0 + .5, z0 + sz, sx / nn, 0, sz / nn, tmp)];
-            s.i.push(g[0], g[1], g[2], g[0], g[2], g[3], g[0], g[2], g[1], g[0], g[3], g[2]);
+  const buildRoads = (roads: ReturnType<typeof decodeRoads>) => {
+    const bridgeEnds = new Map<string, number>();
+    const endKey = (p: T.Vector2) => `${Math.round(p.x)},${Math.round(p.y)}`;
+    for (const r of roads) if (r.bridge) for (const p of [r.pts[0], r.pts.at(-1)!]) bridgeEnds.set(endKey(p), (bridgeEnds.get(endKey(p)) ?? 0) + 1);
+    const heightAt = (r: typeof roads[number], p: T.Vector2, along: number, length: number) => {
+      if (!r.bridge) return 0;
+      const c = crossings.get(r.name);
+      if (c && c.wet.length) {
+        let d = Infinity;
+        for (const s of c.wet) d = Math.min(d, s.distanceToSquared(p));
+        const ramp = Math.max(250, c.deck * 9);
+        return c.deck * T.MathUtils.smootherstep(1 - Math.sqrt(d) / ramp, 0, 1);
+      }
+      // overpasses and viaducts: a storey per layer, ramped where the bridge meets the ground
+      const H = 5.5 * Math.max(1, r.layer), ramp = 45;
+      const startFree = (bridgeEnds.get(endKey(r.pts[0])) ?? 0) < 2, endFree = (bridgeEnds.get(endKey(r.pts.at(-1)!)) ?? 0) < 2;
+      let k = 1;
+      if (startFree) k = Math.min(k, along / ramp);
+      if (endFree) k = Math.min(k, (length - along) / ramp);
+      return H * T.MathUtils.smoothstep(k, 0, 1);
+    };
+    const street = new Soup(), decks = new Soup();
+    for (const r of roads) {
+      if (r.pts.length < 2) continue;
+      let length = 0;
+      for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
+      const s = r.bridge ? decks : street, half = r.width / 2, base = ROAD_Y[r.cls];
+      col.setHex(ROAD[r.cls]);
+      if (r.bridge) col.multiplyScalar(1.08);
+      let along = 0;
+      for (let i = 1; i < r.pts.length; i++) {
+        const a = r.pts[i - 1], b = r.pts[i], L = a.distanceTo(b);
+        if (L < .01) continue;
+        // split long bridge segments so the deck can follow its ramp
+        const parts = r.bridge ? Math.max(1, Math.ceil(L / 25)) : 1;
+        const dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, nx = -dz * half, nz = dx * half;
+        for (let k = 0; k < parts; k++) {
+          const t0 = k / parts, t1 = (k + 1) / parts;
+          const p0 = a.clone().lerp(b, t0), p1 = a.clone().lerp(b, t1);
+          // Extend only enough to close the outside of a bend. Straight pieces meet exactly.
+          const join = (p: T.Vector2, other: T.Vector2 | undefined, sign: number) => {
+            if (!other) return Math.min(half * .35, 1.4);
+            const x = (other.x - p.x) * sign, z = (other.y - p.y) * sign;
+            return Math.min(half, L / 2, half * Math.abs(dx * z - dz * x) / Math.max(.001, Math.hypot(x, z) + dx * x + dz * z));
+          };
+          const e0 = k === 0 ? join(a, r.pts[i - 2], -1) : 0, e1 = k === parts - 1 ? join(b, r.pts[i + 1], 1) : 0;
+          const x0 = p0.x - dx * e0, z0 = p0.y - dz * e0, x1 = p1.x + dx * e1, z1 = p1.y + dz * e1;
+          const y0 = base + heightAt(r, p0, along + L * t0, length), y1 = base + heightAt(r, p1, along + L * t1, length);
+          const u0 = along + L * t0 - e0, u1 = along + L * t1 + e1;
+          const v = [s.vert(x0 + nx, y0, z0 + nz, 0, 1, 0, col, u0, 1, half), s.vert(x0 - nx, y0, z0 - nz, 0, 1, 0, col, u0, -1, half),
+            s.vert(x1 - nx, y1, z1 - nz, 0, 1, 0, col, u1, -1, half), s.vert(x1 + nx, y1, z1 + nz, 0, 1, 0, col, u1, 1, half)];
+          // y of (v1-v0)×(v2-v0) decides which winding faces up
+          const ay = (-2 * nz) * (x1 - nx - x0 - nx) - (-2 * nx) * (z1 - nz - z0 - nz);
+          if (ay >= 0) s.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else s.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
+          if (r.bridge && Math.max(y0, y1) > 1.5) {          // deck edge girders
+            tmp.setHex(0x6c6f73);
+            for (const side of [1, -1]) {
+              const sx = nx * side, sz = nz * side, nn = Math.hypot(sx, sz) || 1;
+              const g = [s.vert(x0 + sx, y0 - 1.6, z0 + sz, sx / nn, 0, sz / nn, tmp), s.vert(x1 + sx, y1 - 1.6, z1 + sz, sx / nn, 0, sz / nn, tmp),
+                s.vert(x1 + sx, y1 + .5, z1 + sz, sx / nn, 0, sz / nn, tmp), s.vert(x0 + sx, y0 + .5, z0 + sz, sx / nn, 0, sz / nn, tmp)];
+              s.i.push(g[0], g[1], g[2], g[0], g[2], g[3], g[0], g[2], g[1], g[0], g[3], g[2]);
+            }
           }
         }
+        along += L;
       }
-      along += L;
     }
-  }
+    // the same streets as lanes for traffic and sidewalks, following each bridge deck's height
+    const ways: Way[] = roads.map(r => {
+      let length = 0;
+      for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
+      const pts: T.Vector3[] = [];
+      let along = 0;
+      r.pts.forEach((b, i) => {
+        if (i && r.bridge) {
+          const a = r.pts[i - 1], L = a.distanceTo(b), n = Math.ceil(L / 25);
+          for (let k = 1; k < n; k++) { const p = a.clone().lerp(b, k / n); pts.push(new T.Vector3(p.x, heightAt(r, p, along + L * k / n, length) + ROAD_Y[r.cls] + .05, p.y)); }
+          along += L;
+        } else if (i) along += r.pts[i - 1].distanceTo(b);
+        pts.push(new T.Vector3(b.x, heightAt(r, b, along, length) + ROAD_Y[r.cls] + .05, b.y));
+      });
+      return { cls: r.cls, width: r.width, oneway: r.oneway, name: r.name, pts };
+    });
+
+    return { street, decks, ways };
+  };
+  const { street, decks, ways } = buildRoads(roads);
   const roadMaterial = new T.MeshLambertMaterial({ vertexColors: true, emissive: 0xffb15e, emissiveIntensity: 0 });
   const lamps = { value: 0 };
   roadMaterial.onBeforeCompile = shader => {
@@ -373,72 +494,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   add(street.geometry(), roadMaterial);
   add(decks.geometry(), roadMaterial, true);
 
-  // ---------------------------------------------------------------- road markings (NYC DOT standard)
-  // two-way streets: double yellow centre line; lane lines: 10 ft white dashes with 30 ft gaps; high-visibility
-  // "ladder" crosswalks and stop bars at every junction; a pale concrete curb along each edge
-  const paint = new Soup();
-  const jkey = (p: T.Vector2) => `${Math.round(p.x)},${Math.round(p.y)}`;
-  const degree = new Map<string, number>(), jwidth = new Map<string, number>();
-  for (const r of roads) if (r.cls >= 1 && r.cls <= 4 && !r.bridge) r.pts.forEach((p, i) => {
-    const k = jkey(p), n = (i > 0 ? 1 : 0) + (i < r.pts.length - 1 ? 1 : 0);
-    degree.set(k, (degree.get(k) ?? 0) + n); jwidth.set(k, Math.max(jwidth.get(k) ?? 0, r.width / 2));
-  });
-  const WHITE = new T.Color(0xe9e7df), YELLOW = new T.Color(0xe0b53a), CURB = new T.Color(0xb3afa6);
-  for (const r of roads) {
-    if (r.cls < 1 || r.cls > 3 || r.bridge || r.width < 6) continue;
-    const pts = r.pts, cum = [0];
-    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
-    const total = cum.at(-1)!, half = r.width / 2, y = ROAD_Y[r.cls] + .02;
-    if (total < 8) continue;
-    /** a painted strip from s0 to s1 along the road, centred `off` metres right of travel, `hw` half wide */
-    const strip = (s0: number, s1: number, off: number, hw: number, c: T.Color) => {
-      for (let i = 1; i < pts.length; i++) {
-        const a0 = Math.max(s0, cum[i - 1]), a1 = Math.min(s1, cum[i]);
-        if (a1 - a0 < .05) continue;
-        const a = pts[i - 1], b = pts[i], L = cum[i] - cum[i - 1], dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, rx = -dz, rz = dx;
-        const P = (sa: number, u: number) => [a.x + dx * (sa - cum[i - 1]) + rx * (off + u), a.y + dz * (sa - cum[i - 1]) + rz * (off + u)];
-        const q = [P(a0, -hw), P(a0, hw), P(a1, hw), P(a1, -hw)];
-        const v = q.map(([x, z]) => paint.vert(x, y, z, 0, 1, 0, c));
-        const ay = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0]);
-        if (ay < 0) paint.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else paint.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
-      }
-    };
-    // junctions along this road, and the stretches kept clear of lane paint around them
-    const js: [number, number][] = [];
-    pts.forEach((p, i) => { const k = jkey(p); if ((degree.get(k) ?? 0) >= 3) js.push([cum[i], jwidth.get(k)!]); });
-    const clear: [number, number][] = js.map(([sj, jw]) => [sj - jw - 6, sj + jw + 6]);
-    if (cum.length && (degree.get(jkey(pts[0])) ?? 0) < 3) clear.push([-1, 2]);
-    /** paint [s0,s1] minus the clear zones, as dashes (dash, gap) or solid */
-    const run = (off: number, hw: number, c: T.Color, dash = 0, gap = 0) => {
-      const step = dash ? dash + gap : 0;
-      for (let s0 = 0; s0 < total; s0 += step || total) {
-        const s1 = dash ? s0 + dash : total;
-        let segs: [number, number][] = [[s0, Math.min(s1, total)]];
-        for (const [c0, c1] of clear) segs = segs.flatMap(([a, b]) => b <= c0 || a >= c1 ? [[a, b]] : [[a, c0], [c1, b]].filter(([x0, x1]) => x1 - x0 > .3) as [number, number][]);
-        for (const [a, b] of segs) strip(a, b, off, hw, c);
-      }
-    };
-    const lanes = r.lanes || Math.max(1, Math.round((r.width - 2) / 3.4)), lw = (r.width - 1) / lanes;
-    if (r.oneway) {
-      for (let k = 1; k < lanes; k++) run(-half + .5 + k * lw, .06, WHITE, 3, 9);
-    } else {
-      run(-.16, .06, YELLOW); run(.16, .06, YELLOW);
-      const side = Math.max(1, Math.floor(lanes / 2)), sw = (half - .5) / side;
-      for (let k = 1; k < side; k++) for (const sg of [-1, 1]) run(sg * k * sw, .06, WHITE, 3, 9);
-    }
-    if (r.cls === 3) for (const sg of [-1, 1]) run(sg * (half - .6), .07, WHITE);
-    for (const sg of [-1, 1]) run(sg * (half - .12), .14, CURB);
-    // ladder crosswalks across the whole roadway, and a stop bar for the lanes coming in
-    for (const [sj, jw] of js) for (const sg of [-1, 1]) {
-      const near = sj + sg * (jw + 1), far = sj + sg * (jw + 4.2);
-      if (Math.min(near, far) < 0 || Math.max(near, far) > total) continue;
-      for (let u = -half + .7; u <= half - .5; u += 1.2) strip(Math.min(near, far), Math.max(near, far), u, .3, WHITE);
-      const bar = sj + sg * (jw + 5);
-      if (sg < 0) strip(bar - .25, bar + .25, r.oneway ? 0 : half / 2, r.oneway ? half - .3 : half / 2 - .3, WHITE);
-      else if (!r.oneway) strip(bar - .25, bar + .25, -half / 2, half / 2 - .3, WHITE);
-    }
-  }
-  const paintMaterial = new T.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const paintMaterial = new T.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1 });
   paintMaterial.onBeforeCompile = shader => {
     shader.uniforms.cover = cover;
     // thin paint shimmers once it is under a pixel wide: fade it out as the view pulls back; snow hides it
@@ -447,24 +503,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     shader.fragmentShader = 'uniform float cover; varying vec2 vPaint;\n' + shader.fragmentShader.replace('#include <color_fragment>',
       '#include <color_fragment>\nfloat mpp=length(fwidth(vPaint));\ndiffuseColor.a*=(1.-smoothstep(.35,.9,mpp))*(1.-cover);');
   };
-  add(paint.geometry(), paintMaterial, false, 1);
-  // the same streets as lanes for traffic and sidewalks, following each bridge deck's height
-  const ways: Way[] = roads.map(r => {
-    let length = 0;
-    for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
-    const pts: T.Vector3[] = [];
-    let along = 0;
-    r.pts.forEach((b, i) => {
-      if (i && r.bridge) {
-        const a = r.pts[i - 1], L = a.distanceTo(b), n = Math.ceil(L / 25);
-        for (let k = 1; k < n; k++) { const p = a.clone().lerp(b, k / n); pts.push(new T.Vector3(p.x, heightAt(r, p, along + L * k / n, length) + ROAD_Y[r.cls] + .05, p.y)); }
-        along += L;
-      } else if (i) along += r.pts[i - 1].distanceTo(b);
-      pts.push(new T.Vector3(b.x, heightAt(r, b, along, length) + ROAD_Y[r.cls] + .05, b.y));
-    });
-    return { cls: r.cls, width: r.width, oneway: r.oneway, name: r.name, pts };
-  });
-
+  add(markings(roads).geometry(), paintMaterial, false, 1);
   // ---------------------------------------------------------------- trains: track heights and street bearings
   const SEG = 40, segGrid = new Map<string, [T.Vector3, T.Vector3, number][]>();
   ways.forEach(wy => { for (let i = 1; i < wy.pts.length; i++) {
@@ -618,6 +657,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     const rings = allRings[k];
     if (!rings.length || top - base < .5) return;
     const seed = hash(k + 1), b = bbox(rings[0]);
+    if (replacesLandmark(b, top)) return;
     if (b[1] > -200 && b[0] < 130 && b[3] > -230 && b[2] < 290 && top > 12) screens(rings[0], base, top, k);
     const palette = WALL[style] ?? WALL[0];
     col.setHex(palette[Math.floor(seed * palette.length)]);
@@ -941,39 +981,43 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   }
 
   // ---------------------------------------------------------------- storefront signs
-  // A painted board over each mapped shop's street door, coloured by trade (green grocers and delis, red restaurants,
-  // blue pharmacies and banks...), generic lettering only, and backlit after dark like the real box signs.
-  const SIGN: number[][] = [[0x2e7d4f, 0x3f8a3a, 0xc9a227], [0xa8322d, 0x8c2a2a, 0xc0562b], [0x6b4a33, 0x2f2a28, 0x7a5a3c], [0x3a2b4f, 0x1f2a36, 0x6a2232],
-    [0x2d63a8, 0x2d63a8, 0xb8342f], [0x222225, 0xe8e6e0, 0x3b3b40], [0x1f4f8a, 0x0f5f5a, 0x1f3f6a], [0xd8d4c8, 0x2a5b7a, 0x7a2a2a, 0xc49a2c, 0x30343a, 0x4d7a3a],
-    [0x3a8fb7, 0x5aa0c8, 0x2a6f9a], [0xb0507a, 0x222225, 0x8a4aa0]];
+  // A painted board over each mapped shop's street door with readable generic lettering for its trade (DELI & GROCERY,
+  // PIZZA, LAUNDROMAT...) in the trade's colours (signs.ts), backlit after dark like the real box signs.
   const signs = { value: 0 };
-  const signMaterial = new T.MeshLambertMaterial({ emissive: 0xffffff, emissiveIntensity: 1 });
+  const atlas = signAtlas();
+  const signMaterial = new T.MeshLambertMaterial({ map: atlas.texture, emissive: 0xffffff, emissiveIntensity: 1 });
   signMaterial.onBeforeCompile = shader => {
     shader.uniforms.signs = signs;
-    shader.vertexShader = 'varying vec2 vSign;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvSign=uv;');
-    // lettering: a row of pale blocks across the middle of the board, gaps between "words", near-only
-    shader.fragmentShader = 'uniform float signs; varying vec2 vSign; float letter=0.;\n' + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-      vec2 sg=vec2(vSign.x*14.,vSign.y); vec2 fw=max(fwidth(sg),vec2(1e-4));
-      float row=smoothstep(.3-fw.y,.3+fw.y,sg.y)*(1.-smoothstep(.7-fw.y,.7+fw.y,sg.y));
-      float cell=step(fract(sin(floor(sg.x)*91.7)*4375.5),.82)*smoothstep(.18-fw.x,.18+fw.x,fract(sg.x))*(1.-smoothstep(.82-fw.x,.82+fw.x,fract(sg.x)));
-      letter=row*cell*step(.08,vSign.x)*step(vSign.x,.92)*(1.-smoothstep(.2,.6,fw.x));
-      float pale=dot(diffuseColor.rgb,vec3(.3,.59,.11))>.6 ? 0. : 1.;
-      diffuseColor.rgb=mix(diffuseColor.rgb,pale>.5 ? vec3(.95,.93,.86) : vec3(.12,.12,.14),letter*.85);`)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance=(diffuseColor.rgb*.55+letter*.5)*signs;');
+    shader.vertexShader = 'attribute vec4 cell; attribute float aspect; varying vec2 vSign; varying vec4 vCell; varying float vAspect;\n'
+      + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvSign=uv; vCell=cell; vAspect=aspect;');
+    // the board's lettering keeps its proportions: a long board gets more margin, a short one a smaller line of text
+    shader.fragmentShader = 'uniform float signs; varying vec2 vSign; varying vec4 vCell; varying float vAspect;\n' + shader.fragmentShader
+      .replace('#include <map_fragment>', `vec2 q=vSign-.5;
+      if (vAspect>${SIGN_ASPECT.toFixed(4)}) q.x*=vAspect/${SIGN_ASPECT.toFixed(4)}; else q.y*=${SIGN_ASPECT.toFixed(4)}/vAspect;
+      q=clamp(q+.5,vec2(.012,.06),vec2(.988,.94));
+      diffuseColor*=texture2D(map,vCell.xy+q*vCell.zw);`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance=diffuseColor.rgb*.6*signs;');
   };
-  const signGeometry = new T.BoxGeometry(1, .9, .16);
+  const SIGN_H = 1;
+  const signGeometry = new T.BoxGeometry(1, SIGN_H, .16);
   const signMesh = (list: number[][]) => {
-    const mesh = new T.InstancedMesh(signGeometry, signMaterial, Math.max(1, list.length));
+    const geometry = signGeometry.clone(), N = Math.max(1, list.length);
+    const cells = new Float32Array(N * 4), aspects = new Float32Array(N).fill(SIGN_ASPECT);
+    const mesh = new T.InstancedMesh(geometry, signMaterial, N);
     const m = new T.Matrix4(), qt = new T.Quaternion(), v = new T.Vector3(), sc = new T.Vector3();
     let n = 0;
     for (const [x, z, ang, wd, kind] of list) {
       if (wd < 2) continue;
-      const h = hash(Math.round(x * 7) ^ Math.round(z * 13)), pal = SIGN[kind] ?? SIGN[7];
+      const h = hash(Math.round(x * 7) ^ Math.round(z * 13)), width = Math.max(2.5, wd) * (.8 + .2 * h);
       qt.setFromAxisAngle(UP, ang);
       v.set(x + Math.sin(ang) * .2, 3.95 + (h - .5) * .3, z + Math.cos(ang) * .2);
-      mesh.setMatrixAt(n, m.compose(v, qt, sc.set(Math.max(2.5, wd) * (.8 + .2 * h), 1, 1)));
-      mesh.setColorAt(n++, col.setHex(pal[Math.floor(h * 997) % pal.length]).offsetHSL(0, 0, (h - .5) * .08));
+      mesh.setMatrixAt(n, m.compose(v, qt, sc.set(width, 1, 1)));
+      mesh.setColorAt(n, col.setScalar(.92 + .08 * hash(n * 31 + 7)));
+      cells.set(atlas.cell(kind, hash(Math.round(x * 3) + Math.round(z * 5) * 7919)), n * 4);
+      aspects[n++] = width / SIGN_H;
     }
+    geometry.setAttribute('cell', new T.InstancedBufferAttribute(cells, 4));
+    geometry.setAttribute('aspect', new T.InstancedBufferAttribute(aspects, 1));
     mesh.count = n; mesh.receiveShadow = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
@@ -1003,6 +1047,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   part(new T.BoxGeometry(1.4, 7, 4.4), -3.6, 26.5, .8, copper, .15, -.2);                 // tablet in the left arm
   statue.position.set(-4978, 46.9, 7633); statue.rotation.y = Math.PI / 4;
   scene.add(statue);
+  const sights = landmarks(scene);
 
   // ---------------------------------------------------------------- the other boroughs, streamed by tile
   // Brooklyn, Queens, the Bronx and Staten Island come as 2 km tiles (public/maps/nyc) loaded around the camera and
@@ -1010,8 +1055,22 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   type Tile = { q: number; roads: [number, number, number, number, number[]][]; buildings: CityMap['buildings']; green: [string, number[][]][]; water: [number, number[][]][]; shops: number[][] };
   const TILE = 2000, phoneLike = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches, MAXT = phoneLike ? 6 : 14;
   const tileCells = new Map<string, { ox: number; oz: number; cells: Uint8Array }>();
+  const traffic = boroughTraffic(scene, w);
+  /** the NYC borough code (1 Manhattan, 2 Bronx, 3 Brooklyn, 4 Queens, 5 Staten Island) at (x, z), 0 off the city's land */
+  const boroughAt = (x: number, z: number) => {
+    for (let k = 0; k < map.land.length; k++) {
+      const b = landBoxes[k];
+      if (x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, land[k])) return map.land[k][0];
+    }
+    return 0;
+  };
+  const walkers = boroughPeople(scene, w, boroughAt);
+  const unpainted = new Map<string, ReturnType<typeof decodeRoads>>();
+  let directions: Record<string, string> = {};
   const tileSet = new Set<string>(), loaded = new Map<string, T.Group>(), pending = new Set<string>(), queue: [string, Tile][] = [];
-  fetch(import.meta.env.BASE_URL + 'maps/nyc/index.json').then(r => r.json()).then((ix: { tiles: [number, number, number][] }) => {
+  fetch(import.meta.env.BASE_URL + 'maps/nyc/index.json').then(r => r.json()).then((ix: { tiles: [number, number, number][]; oneway?: Record<string, string>; junctions?: number[][] }) => {
+    directions = ix.oneway ?? {};
+    for (const [x, z, width] of ix.junctions ?? []) seams.set(x * 100000 + z, width / 2);
     for (const [i, j] of ix.tiles) tileSet.add(`${i},${j}`);
   }).catch(() => { /* tiles are optional: Manhattan alone still works */ });
   const buildTile = (d: Tile, ti: number, tj: number) => {
@@ -1019,22 +1078,11 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     const ox = ti * TILE - 100, oz = tj * TILE - 100, CW = (TILE + 200) / 4, cells = new Uint8Array(CW * CW);
     const cellAt = (x: number, z: number) => { const i = Math.floor((x - ox) / 4), j = Math.floor((z - oz) / 4); return i < 0 || j < 0 || i >= CW || j >= CW ? -1 : j * CW + i; };
     tileCells.set(`${ti},${tj}`, { ox, oz, cells });
-    const g = new T.Group(), tq = d.q, st = new Soup(), gr = new Soup(), wa = new Soup(), bs = new Soup();
-    for (const [cls, width, , , packed] of d.roads) {
-      const pts = unpack(packed, tq), half = width / 2, y = ROAD_Y[cls] ?? .1;
-      col.setHex(ROAD[cls] ?? ROAD[1]);
-      let along = 0;
-      for (let i = 1; i < pts.length; i++) {
-        const a = pts[i - 1], b = pts[i], L = a.distanceTo(b);
-        if (L < .01) continue;
-        const dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, nx = -dz * half, nz = dx * half, e = Math.min(half, 6);
-        const x0 = a.x - dx * e, z0 = a.y - dz * e, x1 = b.x + dx * e, z1 = b.y + dz * e;
-        const v = [st.vert(x0 + nx, y, z0 + nz, 0, 1, 0, col, along - e, 1, half), st.vert(x0 - nx, y, z0 - nz, 0, 1, 0, col, along - e, -1, half),
-          st.vert(x1 - nx, y, z1 - nz, 0, 1, 0, col, along + L + e, -1, half), st.vert(x1 + nx, y, z1 + nz, 0, 1, 0, col, along + L + e, 1, half)];
-        if ((-2 * nz) * (x1 - x0 - 2 * nx) - (-2 * nx) * (z1 - z0 - 2 * nz) >= 0) st.i.push(v[0], v[1], v[2], v[0], v[2], v[3]); else st.i.push(v[0], v[2], v[1], v[0], v[3], v[2]);
-        along += L;
-      }
-    }
+    const g = new T.Group(), tq = d.q, gr = new Soup(), wa = new Soup(), bs = new Soup();
+    const id = `${ti},${tj}`, tileRoads = decodeRoads(d.roads, tq, directions[id] ?? '');
+    const local = buildRoads(tileRoads);
+    unpainted.set(id, tileRoads);
+    traffic.load(id, local.ways); walkers.load(id, local.ways);
     for (const [kind, rings] of d.green) flat(gr, rings.map(r => unpack(r, tq)), .04 + (kind === 'park' || kind === 'wood' ? 0 : .02), col.setHex(GREEN[kind] ?? 0x8db06c), 1);
     for (const [, rings] of d.water) { const rs = rings.map(r => unpack(r, tq)), b = bbox(rs[0]); flat(wa, rs, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x2f5062 : 0x4a6f80), 2); }
     d.buildings.forEach(([style, base, top, colour, roofColour, packed, roof]) => {
@@ -1044,6 +1092,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       for (let x = Math.floor(fb[0] / 4) * 4 + 2; x < fb[1]; x += 4) for (let z = Math.floor(fb[2] / 4) * 4 + 2; z < fb[3]; z += 4) {
         const c = cellAt(x, z); if (c >= 0 && !cells[c] && inPolygon(x, z, rings)) cells[c] = 1;
       }
+      if (replacesLandmark(fb, top)) return;
       const p0 = rings[0][0], seed = hash(Math.round(p0.x * 3) * 92821 ^ Math.round(p0.y * 3)), k = Math.floor(seed * 1e6);
       const palette = WALL[style] ?? WALL[0];
       col.setHex(palette[Math.floor(seed * palette.length)]);
@@ -1093,12 +1142,15 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       for (const mesh of [crowns, trunks]) { mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; g.add(mesh); }
     }
     const part = (s: Soup, m: T.Material, shadow = false) => { if (!s.i.length) return; const mesh = new T.Mesh(s.geometry(), m); mesh.receiveShadow = true; mesh.castShadow = shadow; g.add(mesh); };
-    part(st, roadMaterial); part(gr, groundMaterial); part(wa, poolMaterial); part(bs, buildingMaterial, true);
+    part(local.street, roadMaterial); part(local.decks, roadMaterial, true);
+    part(gr, groundMaterial); part(wa, poolMaterial); part(bs, buildingMaterial, true);
     if (d.shops.length) g.add(signMesh(d.shops));
     return g;
   };
   const drop = (key: string) => {
     const g = loaded.get(key); if (!g) return;
+    unpainted.delete(key);
+    traffic.drop(key); walkers.drop(key);
     tileCells.delete(key);
     scene.remove(g); loaded.delete(key);
     g.traverse(o => { if (o instanceof T.Mesh && o.geometry !== signGeometry && o.geometry !== crownGeometry && o.geometry !== trunkGeometry) o.geometry.dispose(); if (o instanceof T.InstancedMesh) o.dispose(); });
@@ -1116,10 +1168,22 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     const keep = new Set(want.slice(0, MAXT).map(([k]) => k));
     for (const key of [...loaded.keys()]) if (!keep.has(key)) drop(key);
     for (const key of keep) {
-      if (loaded.has(key) || pending.has(key) || pending.size >= 2) continue;
+      if (loaded.has(key) || pending.has(key) || queue.some(([id]) => id === key) || pending.size >= 2) continue;
       pending.add(key);
       fetch(`${import.meta.env.BASE_URL}maps/nyc/${key.replace(',', '_')}.json`).then(r => r.json()).then((d: Tile) => queue.push([key, d]))
         .catch(() => tileSet.delete(key)).finally(() => pending.delete(key));
+    }
+    // Paint is subpixel on the overview. Build it near street level, one tile at a time on a separate frame.
+    if (radius <= 1500) for (const [id, distance] of want) {
+      const data = unpainted.get(id), group = loaded.get(id);
+      if (!data || !group || distance > 2200) continue;
+      const lines = markings(data);
+      if (lines.i.length) {
+        const mesh = new T.Mesh(lines.geometry(), paintMaterial);
+        mesh.receiveShadow = true; mesh.renderOrder = 1; group.add(mesh);
+      }
+      unpainted.delete(id);
+      return;
     }
     const next = queue.shift();
     if (next && keep.has(next[0]) && !loaded.has(next[0])) { const [ti, tj] = next[0].split(',').map(Number), g = buildTile(next[1], ti, tj); loaded.set(next[0], g); scene.add(g); }
@@ -1134,17 +1198,26 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     const ci = Math.floor((x - t.ox) / 4), cj = Math.floor((z - t.oz) / 4), CW = (TILE + 200) / 4;
     return ci >= 0 && cj >= 0 && ci < CW && cj < CW && t.cells[cj * CW + ci] === 1;
   };
+  /** Whether the buildings around (x, z) are known yet (a tile that's still loading would look like open ground). */
+  const ready = (x: number, z: number) => {
+    const key = `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
+    return tileSet.size > 0 && (!tileSet.has(key) || tileCells.has(key));
+  };
   // the whole city's land, for the camera's limits (New Jersey, traced last, is left out)
   const extent = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
   for (const b of landBoxes.slice(0, -1)) { extent.minX = Math.min(extent.minX, b[0]); extent.maxX = Math.max(extent.maxX, b[1]); extent.minZ = Math.min(extent.minZ, b[2]); extent.maxZ = Math.max(extent.maxZ, b[3]); }
 
   return {
-    streets,
+    streets, traffic, walkers,
     transit: transitInput,
     sync() { /* the real map is static; sim places sit in buildings that are already drawn */ },
     residents() { /* room lights follow the time of day (see update) */ },
     mood(_: boolean) { /* the mood lens needs per-place buildings; not drawn on real maps yet */ },
-    weather(_weather: Weather, dt: number) { clock.value = (clock.value + dt) % 1e4; wclock.value = clock.value; },
+    weather(_weather: Weather, dt: number) {
+      clock.value = (clock.value + dt) % 1e4; wclock.value = clock.value;
+      // Weather runs every frame, while update below only runs on simulation steps and zoom changes.
+      sights.update(1 - day.value, dt);
+    },
     update(depth: number, power: number, _near: boolean, t: number) {
       cover.value = (1 - Math.exp(-depth / 3.8)) * .8;
       // share of rooms lit: most in the evening, few after midnight, some before dawn
@@ -1152,6 +1225,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const share = h >= 17 ? .85 : h < 1 ? .6 : h < 5 ? .22 : h < 8 ? .55 : .5;
       lights.value = power * share; day.value = 1 - power;
       buildingMaterial.emissiveIntensity = 1.5;
+      traffic.headlights(power);
       roadMaterial.emissiveIntensity = power * .025; lamps.value = power * .7; signs.value = power * .9; flame.emissiveIntensity = .2 + power * 1.6;
       const f = foliage(t);
       season.value.setRGB(1, 1, 1).lerp(tmp.setRGB(.86, .84, .72), 1 - f.lawn);
@@ -1161,5 +1235,9 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     view,
     extent,
     solid,
+    ready,
+    /** whether (x, z) is land rather than water */
+    land: onLand,
+    borough: boroughAt,
   };
 }

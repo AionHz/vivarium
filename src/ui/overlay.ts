@@ -3,6 +3,7 @@ import { fmtDate, fmtTime, holiday, sun } from '../sim/calendar.ts';
 import { ACTIVITY_COLOR } from '../sim/data.ts';
 import { isVisible } from '../sim/world.ts';
 import type { View } from '../render/scene.ts';
+import { BOROUGHS, NYC_PEOPLE } from '../render/places.ts';
 import type { Mode, Selection } from '../render/actors.ts';
 import { activityLabel, svg, button, escape } from './icons.ts';
 import { inspectPlace, pulse, feed, cohortLegend } from './panels.ts';
@@ -41,6 +42,9 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     <button class="glass" id="following" data-action="stop-follow" aria-keyshortcuts="Escape" hidden>
       ${svg('follow')}<span></span>${svg('close')}</button>
     <div class="glass" id="navigation">${button('plus','plus','Zoom in')}${button('minus','minus','Zoom out')}${button('walk','walk','Walk around (first person)')}${button('fit','fit','City overview')}</div>
+    <div class="glass" id="drops" role="menu" aria-label="Where to walk" hidden><strong>Walk around</strong>
+      <button role="menuitem" data-action="drop" data-drop="-1"><b>Right here</b><span>Where the map is centred</span></button>
+      ${view.drops.map((d,i)=>`<button role="menuitem" data-action="drop" data-drop="${i}"><b>${escape(d.name)}</b><span>${escape(d.hint)}</span></button>`).join('')}</div>
     <section class="glass" id="inspector" hidden></section>
     ${panel('feed','feed')}${panel('pulse','activity',split)}`);
   const find=<E extends HTMLElement=HTMLElement>(selector:string)=>root.querySelector<E>(selector)!;
@@ -48,6 +52,15 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
   const speedSelect=find<HTMLSelectElement>('.pace select'), followChip=find<HTMLButtonElement>('#following');
   const key=find<HTMLDetailsElement>('#map-key'), keyList=find('#map-key ul');
   const state=view.state, phone=matchMedia('(max-width: 760px)');
+  const drops=find('#drops'), walkButton=find<HTMLButtonElement>('[data-action="walk"]');
+  walkButton.setAttribute('aria-haspopup','menu');
+  const dropMenu=(open:boolean)=>{
+    drops.hidden=!open; walkButton.setAttribute('aria-expanded',String(open));
+    if (open) drops.querySelector<HTMLButtonElement>('button')?.focus();
+  };
+  document.addEventListener('pointerdown',e=>{
+    if (!drops.hidden && !(e.target as Element).closest('#drops,[data-action="walk"]')) dropMenu(false);
+  });
   const feedPanel=find('#feed'), pulsePanel=find('#pulse'), pause=find('button[data-action=pause]');
   function collapse(el:HTMLElement,closed:boolean) {
     el.classList.toggle('collapsed',closed);
@@ -175,7 +188,16 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
       case 'follow': toggleFollow(); break;
       case 'stop-follow': toggleFollow(false); break;
       case 'fit': view.walk(false); select(null); view.overview(); break;
-      case 'walk': view.walk(!view.walking); break;
+      case 'walk':
+        if (view.walking) view.walk(false);
+        else if (view.drops.length) dropMenu(drops.hidden!==false);   // real maps: choose where to start
+        else view.walk(true);
+        break;
+      case 'drop': {
+        const i=Number(b.dataset.drop);
+        dropMenu(false); view.walk(true,view.drops[i]);
+        break;
+      }
       case 'plus': view.zoom(1.55); break;
       case 'minus': view.zoom(1/1.55); break;
       case 'feed': case 'pulse': {
@@ -191,7 +213,8 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
   const directions=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','a','d','w','s'];
   window.addEventListener('keydown',e=>{
     if (e.key==='Escape') {
-      if (view.walking) view.walk(false);
+      if (!drops.hidden) { dropMenu(false); walkButton.focus(); }
+      else if (view.walking) view.walk(false);
       else if (state.follow) toggleFollow(false);
       else if (key.open) key.open=false;
       else select(null);
@@ -218,17 +241,22 @@ export function overlay(root:HTMLElement,w:WorldState,view:View,play:Playback) {
     if (view.walking) view.steer(x,z,held.has('Shift'));
     else if (x || z) view.pan(x*dt*475,z*dt*475);
   }
-  let lastFeed:unknown, lastSample:unknown, lastRuns=-1, lastTopic=-1, lastCount=-1, lastTime=-1, lastClock='', next=0;
+  let lastBorough=-1, lastFeed:unknown, lastSample:unknown, lastRuns=-1, lastTopic=-1, lastCount=-1, lastTime=-1, lastClock='', next=0;
   function refresh(now:number,time=w.t) {
     if (now<next && lastRuns===play.runs.length) return;
     next=now+125;
     rate.hidden=!play.speed || play.rate>=play.speed*.89;
     if (!rate.hidden) rate.textContent=(play.rate*60).toFixed(play.rate<1/6 ? 1 : 0)+'× real time';
-    if (lastCount!==w.people.length) {
-      const button=find('#brand button'), followed=w.people.length.toLocaleString('en-US');
-      button.querySelector('span')!.textContent=w.realPopulation ? w.realPopulation.toLocaleString('en-US') : followed;
-      if (w.realPopulation) button.title=`${w.realPopulation.toLocaleString('en-US')} residents (2020 Census). ${followed} live full simulated lives; everyone else fills the streets and traffic at real densities. Inspect a resident`;
-      lastCount=w.people.length;
+    const borough=view.borough();
+    if (lastCount!==w.people.length || lastBorough!==borough) {
+      // real maps: the population of the borough you're looking at (2020 Census), all five in the tooltip
+      const button=find('#brand button'), followed=w.people.length.toLocaleString('en-US'), n=(v:number)=>v.toLocaleString('en-US');
+      const here=BOROUGHS[borough], both=(v:number)=>`<b>${n(v)}</b><u>${v>=1e6 ? (v/1e6).toFixed(2)+'M' : Math.round(v/1e3)+'K'}</u>`;   // phones show the short form
+      button.querySelector('span')!.innerHTML=here ? `<i>${here.name} · </i>${both(here.people)}` : w.realPopulation ? both(NYC_PEOPLE) : followed;
+      if (w.realPopulation) button.title=`New York City: ${n(NYC_PEOPLE)} residents (2020 Census)\n`
+        +Object.values(BOROUGHS).map(b=>`${b.name}: ${n(b.people)}`).join('\n')
+        +`\n${followed} Manhattan residents live full simulated lives; everyone else fills the streets and traffic at real densities. Inspect a resident`;
+      lastCount=w.people.length; lastBorough=borough;
     }
     if (lastTopic!==w.topics.length) {
       topics.innerHTML=w.topics.map(tp=>`<option value="${tp.id}">${escape(tp.name)}</option>`).join('');

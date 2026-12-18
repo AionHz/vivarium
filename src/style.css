@@ -260,3 +260,29 @@ header button:first-of-type{margin-left:auto}
 .loading{left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 18px;color:#dce5ef;font-size:13px}
 .attribution{position:absolute;right:8px;bottom:4px;font-size:10px;color:#ffffffb0;text-shadow:0 1px 2px #000a;pointer-events:auto}
 .attribution a{color:inherit}
+/* walk mode: where to start */
+#drops{top:50%;left:calc(var(--edge) + 56px);transform:translateY(-50%);z-index:4;display:grid;gap:2px;padding:8px;width:236px}
+#drops strong{padding:2px 8px 6px;font-size:12px;color:var(--muted);font-weight:600}
+#drops button{display:grid;justify-items:start;gap:1px;text-align:left;padding:7px 9px;border-radius:9px}
+#drops button:hover,#drops button:focus-visible{background:#ffffff14}
+#drops button:first-of-type{border-bottom:var(--divider);border-radius:9px 9px 0 0;margin-bottom:3px}
+#drops b{font-weight:600}
+#drops span{font-size:11.5px;color:var(--muted)}
+/* place names on the real map; drop zones stand out */
+.place-tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.place-tags[hidden]{display:none}
+.place-tag{position:absolute;left:0;top:0;pointer-events:auto;white-space:nowrap;font-size:11.5px;font-weight:600;letter-spacing:.01em;color:#f2f6fb;padding:2px 7px;border-radius:7px;background:#121e2ecc;border:1px solid #e9f3ff22;text-shadow:0 1px 2px #0008}
+.place-tag[data-away]:not([data-away=""])::after{content:attr(data-away);margin-left:6px;color:var(--mint)}
+.place-tag:hover{background:#1d2e44f0}
+.place-tag.borough{font-size:15px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;background:none;border:0;padding:0;text-shadow:0 1px 3px #000c,0 0 12px #0009}
+.place-tag.hood{font-size:10.5px;font-weight:500;color:#d6e2ee;background:none;border:0;padding:0;text-shadow:0 1px 2px #000d,0 0 6px #000a}
+.place-tag.star{font-size:12.5px;padding:3px 9px 3px 7px;background:#123a33e8;border-color:#78e6c288;color:#fff}
+.place-tag.star::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--mint);margin-right:6px;vertical-align:1px;box-shadow:0 0 0 3px #78e6c233}
+#brand button i{font-style:normal}
+#brand button b{font-weight:inherit}
+#brand button u{text-decoration:none;display:none}
+@media (max-width:760px){
+  #brand button i,#brand button b{display:none}
+  #brand button u{display:inline}
+  #drops{top:auto;bottom:calc(var(--edge) + 56px);left:50%;transform:translateX(-50%);width:min(280px,calc(100% - 2 * var(--edge)))}
+}
