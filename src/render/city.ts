@@ -3,6 +3,7 @@ import { landmarks, replacesLandmark } from './landmarks.ts';
 import { foliage, minuteOfDay } from '../sim/calendar.ts';
 import type { Place, Weather, WorldState } from '../sim/types.ts';
 import { waterTowerGeometry } from './assets.ts';
+import { streetNames } from './streetNames.ts';
 import { signAtlas, SIGN_ASPECT } from './signs.ts';
 import { boroughTraffic } from './boroughtraffic.ts';
 import { boroughPeople } from './boroughpeople.ts';
@@ -425,14 +426,14 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // ---------------------------------------------------------------- streets and bridges
   const landBoxes = land.map(r => bbox(r[0]));
   const onLand = (x: number, z: number) => land.some((rings, k) => { const b = landBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, rings); });
-  const decodeRoads = (data: CityMap['roads'], grid: number, bits?: string) =>
+  const decodeRoads = (data: CityMap['roads'], grid: number, bits?: string, names = map.names) =>
     data.map(([cls, width, flags, name, packed], i) => {
       const oneway = !!(flags & 16) || bits?.[i] === '1', lanes = (flags >> 5) & 15;
       // OSM represents each carriageway separately. Don't add two parking lanes to each half of a divided road.
       if (oneway && cls >= 2 && cls <= 3) width = Math.min(width, (lanes || (width > 15 ? 3 : 1)) * 3.4 + 1.4);
       if (cls === 0) width = Math.min(width, 4.5);
       return { cls, width, bridge: !!(flags & 1), layer: (flags >> 1) & 7, oneway, lanes,
-        name: bits === undefined ? map.names[name] : '', pts: unpack(packed, grid) };
+        name: names[name] ?? '', pts: unpack(packed, grid) };
     });
   /** the NYC borough code (1 Manhattan, 2 Bronx, 3 Brooklyn, 4 Queens, 5 Staten Island) at (x, z), 0 off the city's land */
   const boroughAt = (x: number, z: number) => {
@@ -1312,7 +1313,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // ---------------------------------------------------------------- the other boroughs, streamed by tile
   // Brooklyn, Queens, the Bronx and Staten Island come as 2 km tiles (public/maps/nyc) loaded around the camera and
   // dropped when it moves away: streets, parks, water, every building extruded to its mapped height, shop signs.
-  type Tile = { q: number; roads: [number, number, number, number, number[]][]; buildings: CityMap['buildings']; green: [string, number[][]][]; water: [number, number[][]][]; shops: number[][] };
+  type Tile = { q: number; names?: string[]; roads: [number, number, number, number, number[]][]; buildings: CityMap['buildings']; green: [string, number[][]][]; water: [number, number[][]][]; shops: number[][] };
   const TILE = 2000, phoneLike = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches, MAXT = phoneLike ? 6 : 14;
   const tileCells = new Map<string, { ox: number; oz: number; cells: Uint8Array }>();
   const traffic = boroughTraffic(scene, w);
@@ -1340,7 +1341,8 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     const cellAt = (x: number, z: number) => { const i = Math.floor((x - ox) / 4), j = Math.floor((z - oz) / 4); return i < 0 || j < 0 || i >= CW || j >= CW ? -1 : j * CW + i; };
     tileCells.set(`${ti},${tj}`, { ox, oz, cells });
     const g = new T.Group(), tq = d.q, gr = new Soup(), wa = new Soup(), bs = new TileBuildings(d.buildings.length);
-    const id = `${ti},${tj}`, tileRoads = decodeRoads(d.roads, tq, directions[id] ?? '');
+    const id = `${ti},${tj}`, tileRoads = decodeRoads(d.roads, tq, directions[id] ?? '', d.names ?? []);
+    labels.add(id, tileRoads);
     const local = buildRoads(tileRoads);
     const nearest = frontages(tileRoads, gr), stoops: number[] = [], signs = d.shops.slice();
     // Mapped shop boards take precedence over inferred retail, including on mixed-use blocks.
@@ -1497,7 +1499,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const drop = (key: string) => {
     const g = loaded.get(key); if (!g) return;
     unpainted.delete(key);
-    traffic.drop(key); walkers.drop(key);
+    traffic.drop(key); walkers.drop(key); labels.drop(key);
     tileCells.delete(key);
     scene.remove(g); loaded.delete(key);
     g.traverse(o => {
@@ -1568,8 +1570,10 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   const extent = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
   for (const b of landBoxes.slice(0, -1)) { extent.minX = Math.min(extent.minX, b[0]); extent.maxX = Math.max(extent.maxX, b[1]); extent.minZ = Math.min(extent.minZ, b[2]); extent.maxZ = Math.max(extent.maxZ, b[3]); }
 
+  const labels = streetNames(scene, solid, map.labels);
+  labels.add('core', roads);
   return {
-    streets, traffic, walkers,
+    streets, traffic, walkers, labels,
     transit: transitInput,
     sync() { /* the real map is static; sim places sit in buildings that are already drawn */ },
     residents() { /* room lights follow the time of day (see update) */ },

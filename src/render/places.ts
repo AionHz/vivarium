@@ -27,7 +27,7 @@ export const PLACES: Place[] = [
   at('Empire State Building', 40.7484, -73.9857, 'landmark', 700),
   at('Prospect Park', 40.6602, -73.9690, 'landmark', 2800),
   at('Yankee Stadium', 40.8296, -73.9262, 'landmark', 1100),
-  at('Flushing Meadows', 40.7400, -73.8407, 'landmark', 2800),
+  at('Flushing Meadows-Corona Park', 40.7400, -73.8407, 'landmark', 2800),
 ];
 
 /** Where "walk around" can drop you: a spot on the street and what you face when you land. */

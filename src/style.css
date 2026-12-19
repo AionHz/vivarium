@@ -275,7 +275,7 @@ header button:first-of-type{margin-left:auto}
 .place-tag[data-away]:not([data-away=""])::after{content:attr(data-away);margin-left:6px;color:var(--mint)}
 .place-tag:hover{background:#1d2e44f0}
 .place-tag.borough{font-size:15px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;background:none;border:0;padding:0;text-shadow:0 1px 3px #000c,0 0 12px #0009}
-.place-tag.hood{font-size:10.5px;font-weight:500;color:#d6e2ee;background:none;border:0;padding:0;text-shadow:0 1px 2px #000d,0 0 6px #000a}
+.place-tag.hood{font-size:12px;font-weight:700;letter-spacing:.035em;color:#d5f2ff;background:none;border:0;padding:0;text-shadow:0 1px 2px #071622,0 0 4px #071622;paint-order:stroke fill;-webkit-text-stroke:3px #142538d9}
 .place-tag.star{font-size:12.5px;padding:3px 9px 3px 7px;background:#123a33e8;border-color:#78e6c288;color:#fff}
 .place-tag.star::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--mint);margin-right:6px;vertical-align:1px;box-shadow:0 0 0 3px #78e6c233}
 #brand button i{font-style:normal}

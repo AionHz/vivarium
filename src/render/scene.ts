@@ -341,6 +341,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       }
       if (t.el.hidden===show) t.el.hidden=!show;
     }
+    return boxes;
   }
   type TruckHit={kind:'truck'; name:string; detail:string};
   function hit(x:number,y:number,touch=false):Selection|TruckHit {
@@ -485,7 +486,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       const burst=show(dt,camera.zoom*renderer.getPixelRatio());
       hemi.intensity=hemiBase+burst*.5*dark;
       weather(w.weather,dt,around,walk.on ? 90 : Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
-      placeTags();
+      real?.labels.draw(camera,walk.on ? eye : null,tags,placeTags());  // street names share place-tag collision boxes
       for (const {mesh,box} of cityBatches) mesh.visible=!walk.on || bounds.intersectsBox(box);
       renderer.render(scene,walk.on ? eye : camera);
     },

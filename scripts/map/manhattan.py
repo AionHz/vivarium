@@ -251,6 +251,7 @@ def shop_kind(p):
     if s and s not in ('vacant', 'no', 'yes;vacant'): return 7
     return None
 
+parks = {}
 for line in open(os.path.join(RAW, 'nyc.geojsonseq')):
     line = line.strip('\x1e\n')
     if not line: continue
@@ -259,10 +260,11 @@ for line in open(os.path.join(RAW, 'nyc.geojsonseq')):
         x, z = proj(g['coordinates'])
         sk = shop_kind(p)
         if sk is not None and nyc_at(x, z): shops.append((x, z, sk))
+        if p.get('place') in ('neighbourhood', 'suburb', 'quarter') and p.get('name') and (nyc_at(x, z) or boro_at(x, z) == 1):
+            labels.append([p['name'], round(x), round(z), p['place']])
         if boro_at(x, z) != 1: continue
         k = poi_kind(p)
         if k: pois.append([k, p.get('name'), round(x, 1), round(z, 1)])
-        if p.get('place') in ('neighbourhood', 'suburb', 'quarter') and p.get('name'): labels.append([p['name'], round(x), round(z), p['place']])
         if p.get('railway') == 'subway_entrance': entrances.append([round(x, 1), round(z, 1)])
         continue
     if 'building' in p or 'building:part' in p:
@@ -313,7 +315,7 @@ for line in open(os.path.join(RAW, 'nyc.geojsonseq')):
         if not (X0 < mx < X1 and Z0 < mz < Z1) or (boro_at(mx, mz) != 1 and from_manhattan(mx, mz) > 1500 and p.get('bridge') != 'yes'):
             if ROAD[hw][1] < 5 and p.get('service') not in ('driveway', 'parking_aisle', 'drive-through') and (nyc_at(mx, mz) or p.get('bridge') == 'yes'):
                 if not (X0 < mx < X1 and Z0 < mz < Z1 and p.get('bridge') == 'yes'):
-                    far_roads.append({'hw': hw, 'oneway': oneway, 'pts': pts, 'bridge': p.get('bridge') == 'yes', 'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes'))})
+                    far_roads.append({'hw': hw, 'name': p.get('name') or '', 'oneway': oneway, 'pts': pts, 'bridge': p.get('bridge') == 'yes', 'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes'))})
             continue
         roads.append({'hw': hw, 'pts': pts, 'name': p.get('name') or '', 'bridge': p.get('bridge') == 'yes',
                       'layer': int(num(p.get('layer')) or 0), 'lanes': num(p.get('lanes')), 'oneway': oneway})
@@ -326,6 +328,12 @@ for line in open(os.path.join(RAW, 'nyc.geojsonseq')):
             if len(rings[0]) < 3: continue
             cx, cz = centroid(rings[0])
             area = abs(ring_area(rings[0]))
+            # One label on the largest piece of each substantial park, even when OSM splits it across ways.
+            if p.get('leisure') == 'park' and p.get('name') and area >= 80000 and nyc_at(cx, cz):
+                name = p['name']
+                if name not in parks or parks[name][0] < area:
+                    anchor = (cx, cz) if inside((cx, cz), rings[0]) else min(rings[0], key=lambda v: math.dist(v, (cx, cz)))
+                    parks[name] = (area, round(anchor[0]), round(anchor[1]))
             sk = shop_kind(p)
             if sk is not None and nyc_at(cx, cz) and not ('building' in p and area > 4000): shops.append((cx, cz, sk))
             if not (X0 < cx < X1 and Z0 < cz < Z1) or (boro_at(cx, cz) != 1 and from_manhattan(cx, cz) > 1200):
@@ -409,6 +417,8 @@ def roof_of(b):
     rh = min(rh, tall * (.98 if code == 3 else .9))
     if rh < .5: return 0
     return [code, round_h(rh), round(bearing) if bearing is not None else -1]
+for name, (_, x, z) in sorted(parks.items(), key=lambda item: -item[1][0]):
+    labels.append([name, x, z, 'park'])
 city = {'origin': [LAT0, LON0], 'q': Q, 'attribution': '© OpenStreetMap contributors (ODbL) · NYC DCP borough boundaries',
         'land': [[code, [pack(r) for r in rings]] for code, rings in land],
         'water': [[1 if w['pool'] else 0, [pack(r) for r in w['rings']]] for w in water],
@@ -512,6 +522,7 @@ for b in far_buildings:
                                               colour(p.get('roof:colour')), [packf(r) for r in b['rings']], roof])
 # Parallel bit strings keep the existing tile payloads cacheable. Each bit indexes a packed road.
 directions = collections.defaultdict(list)
+tile_names = collections.defaultdict(lambda: {'': 0})
 for r in far_roads:
     w_, cls = ROAD[r['hw']]
     if r['lanes'] and cls in (1, 2, 3): w_ = max(w_ * .6, min(w_ * 1.4, r['lanes'] * 3.4 + 4))
@@ -521,8 +532,11 @@ for r in far_roads:
         if not pts or q != pts[-1]: pts.append(q)
     if len(pts) < 2: continue
     mx, mz = pts[len(pts) // 2]
-    directions[tkey(mx, mz)].append('1' if r['oneway'] else '0')
-    tiles[tkey(mx, mz)]['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (min(15, int(r['lanes'] or 0)) << 5), 0, packf(pts)])
+    key = tkey(mx, mz)
+    names_here = tile_names[key]
+    name = names_here.setdefault(r['name'], len(names_here))
+    directions[key].append('1' if r['oneway'] else '0')
+    tiles[key]['roads'].append([cls, round(w_, 1), (1 if r['bridge'] else 0) | (r['layer'] & 7) << 1 | (min(15, int(r['lanes'] or 0)) << 5), name, packf(pts)])
 for g in far_green: tiles[tkey(*centroid(g['rings'][0]))]['green'].append([g['kind'], [packf(r) for r in g['rings']]])
 for w in far_water: tiles[tkey(*centroid(w['rings'][0]))]['water'].append([0, [packf(r) for r in w['rings']]])
 far_signs = signs([s_ for s_ in shops if not (boro_at(s_[0], s_[1]) == 1 or (X0 < s_[0] < X1 and Z0 < s_[1] < Z1 and from_manhattan(s_[0], s_[1]) < 1200))],
@@ -552,6 +566,7 @@ for fn in os.listdir(out_dir): os.remove(os.path.join(out_dir, fn))
 index = []
 for (i, j), t in sorted(tiles.items()):
     if not (t['buildings'] or t['roads']): continue
+    if (i, j) in tile_names: t['names'] = list(tile_names[i, j])
     with open(os.path.join(out_dir, f'{i}_{j}.json'), 'w') as fh: json.dump(t, fh, separators=(',', ':'))
     index.append([i, j, len(t['buildings'])])
 with open(os.path.join(out_dir, 'index.json'), 'w') as fh:
