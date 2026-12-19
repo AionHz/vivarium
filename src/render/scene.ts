@@ -88,6 +88,9 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     const frustum=key.shadow.camera;
     Object.assign(frustum,{left:-half,right:half,top:half,bottom:-half});
     frustum.updateProjectionMatrix();
+    // NYC shadow depth spans tens of kilometres. A fixed depth bias detached
+    // shadows by metres at eye level. Tie it to a fraction of one shadow texel.
+    if (real) key.shadow.bias=-Math.min(.00018,half*.00035/(frustum.far-frustum.near));
     key.shadow.normalBias=T.MathUtils.clamp(half/1050,.035,.24);
     renderer.shadowMap.needsUpdate=true;
     lastShadow=w.t;
@@ -153,8 +156,48 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     haze.near=wide ? 2500 : 260; haze.far=wide ? 24000 : 1500;   // wide: a clear day across the harbour (St. George to the Battery is 8 km)
     eye.far=wide ? 20000 : haze.far; eye.updateProjectionMatrix();
   }
+  function streetLanding() {
+    // start on the nearest street, at the kerb, looking along it
+    let bd=Infinity, sx=focusPoint.x, sz=focusPoint.z, yaw=orbit.z;
+    for (const r of w.roads) {
+      const A=w.nodes[r.a], B=w.nodes[r.b], dx=B.x-A.x, dz=B.z-A.z, L2=dx*dx+dz*dz||1;
+      const t=T.MathUtils.clamp(((focusPoint.x-A.x)*dx+(focusPoint.z-A.z)*dz)/L2,0,1), px=A.x+dx*t, pz=A.z+dz*t;
+      const d=Math.hypot(px-focusPoint.x,pz-focusPoint.z);
+      if (d<bd) {
+        // walk out from the middle of the street to the building line, then step back onto the sidewalk
+        const L=Math.sqrt(L2), nx=-dz/L, nz=dx/L;
+        let o=4; while (o<30 && !solid(px+nx*o,pz+nz*o)) o+=.5;
+        o=o<30 ? Math.max(4,o-2) : 7;
+        bd=d; sx=px+nx*o; sz=pz+nz*o; yaw=Math.atan2(-dx,-dz);
+      }
+    }
+    // outer boroughs: the nearest street from the map tiles, on its sidewalk, looking along it
+    const st=bd>=300 ? real?.walkers.street(focusPoint.x,focusPoint.z) : undefined;
+    if (st) { sx=st.x; sz=st.z; yaw=st.yaw; }
+    [walk.x,walk.z]=freeSpot(bd<300 || st ? sx : focusPoint.x,bd<300 || st ? sz : focusPoint.z);
+    // A snapped sidewalk can end directly at a wall. Face along the open side
+    // of the street, or look for a clear bearing if both ends are blocked.
+    const blocked=(a:number)=>{
+      if (!real) return false;
+      const dx=Math.sin(a), dz=Math.cos(a);
+      for (let d=.5;d<=8;d+=.5) if (real.solid(walk.x-dx*d,walk.z-dz*d)) return true;
+      return false;
+    };
+    if (blocked(yaw)) yaw+=Math.PI;
+    if ((bd>=300 && !st) || blocked(yaw)) {
+      let far=-1;
+      for (let k=0;k<24;k++) {
+        const a=k/24*Math.PI*2, fx=-Math.sin(a), fz=-Math.cos(a);
+        let o=2; while (o<160 && !solid(walk.x+fx*o,walk.z+fz*o)) o+=2;
+        if (o>far) { far=o; yaw=a; }
+      }
+    }
+    walk.yaw=yaw; walk.pitch=-.03;
+    waitingForStreet=false;
+  }
+  let waitingForStreet=false;
   function setWalk(on:boolean,to?:Drop) {
-    if (on && walk.on && to) { walk.x=to.x; walk.z=to.z; walk.settle=to; return; }
+    if (on && walk.on && to) { waitingForStreet=false; walk.x=to.x; walk.z=to.z; walk.settle=to; return; }
     if (on===walk.on) return;
     walk.on=on; controls.enabled=!on; hideTip();
     const touch=matchMedia('(pointer: coarse)').matches;
@@ -163,40 +206,17 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
     document.querySelector('[data-action="walk"]')?.setAttribute('aria-pressed',String(on));
     if (on && to) { walk.x=to.x; walk.z=to.z; walk.settle=to; walk.pitch=-.03; }
     else if (on) {
-      // start on the nearest street, at the kerb, looking along it
-      let bd=Infinity, sx=focusPoint.x, sz=focusPoint.z, yaw=orbit.z;
-      for (const r of w.roads) {
-        const A=w.nodes[r.a], B=w.nodes[r.b], dx=B.x-A.x, dz=B.z-A.z, L2=dx*dx+dz*dz||1;
-        const t=T.MathUtils.clamp(((focusPoint.x-A.x)*dx+(focusPoint.z-A.z)*dz)/L2,0,1), px=A.x+dx*t, pz=A.z+dz*t;
-        const d=Math.hypot(px-focusPoint.x,pz-focusPoint.z);
-        if (d<bd) {
-          // walk out from the middle of the street to the building line, then step back onto the sidewalk
-          const L=Math.sqrt(L2), nx=-dz/L, nz=dx/L;
-          let o=4; while (o<30 && !solid(px+nx*o,pz+nz*o)) o+=.5;
-          o=o<30 ? Math.max(4,o-2) : 7;
-          bd=d; sx=px+nx*o; sz=pz+nz*o; yaw=Math.atan2(-dx,-dz);
-        }
-      }
-      // outer boroughs: the nearest street from the map tiles, on its sidewalk, looking along it
-      const st=bd>=300 ? real?.walkers.street(focusPoint.x,focusPoint.z) : undefined;
-      if (st) { sx=st.x; sz=st.z; yaw=st.yaw; }
-      [walk.x,walk.z]=freeSpot(bd<300 || st ? sx : focusPoint.x,bd<300 || st ? sz : focusPoint.z);
-      if (bd>=300 && !st) {                     // no street loaded here yet: face the longest clear view
-        let far=-1;
-        for (let k=0;k<24;k++) {
-          const a=k/24*Math.PI*2, fx=-Math.sin(a), fz=-Math.cos(a);
-          let o=2; while (o<160 && !solid(walk.x+fx*o,walk.z+fz*o)) o+=2;
-          if (o>far) { far=o; yaw=a; }
-        }
-      }
-      walk.yaw=yaw; walk.pitch=-.03;
+      // Wait for collisions and the nearest sidewalk, just as for named walk drops.
+      walk.x=focusPoint.x; walk.z=focusPoint.z;
+      waitingForStreet=!!real && !real.ready(walk.x,walk.z);
+      if (!waitingForStreet) streetLanding();
     }
     if (on) {
       walk.zoom=input.zoom; walk.fogNear=haze.near; walk.fogFar=haze.far; outlook(false);
       hint.innerHTML=touch ? '<strong>Walking</strong><span>Left stick to move · drag to look · tap people to meet them</span><button data-action="walk-exit">Exit</button>'
         : '<strong>Walking</strong><span>WASD or arrows to move · Shift to hurry · drag to look · Esc to exit</span><button data-action="walk-exit">Exit</button>';
     } else {
-      walk.settle=null;
+      walk.settle=null; waitingForStreet=false;
       haze.near=walk.fogNear; haze.far=walk.fogFar;
       center({x:walk.x,z:walk.z}); input.zoom=walk.zoom; input.updateProjectionMatrix();
     }
@@ -465,7 +485,17 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       if (stepped || lodChanged) landscape.update(w.weather.snowDepth,lights,near,w.t,dark);
       if (lodChanged) lastShadow=-1;
       landscape.mood(state.mode==='mood');
-      if (walk.on) { if (walk.settle) land(); stroll(walk.settle ? 0 : frame); }
+      // Streaming hook. Keep the last complete frame while loading a cold walk landing.
+      if (walk.on && real && (waitingForStreet || walk.settle) && !real.ready(walk.x,walk.z)) {
+        real.view(walk.x,walk.z,1500);
+        lastShadow=-1;
+        return;
+      }
+      if (walk.on) {
+        if (waitingForStreet) streetLanding();
+        if (walk.settle) land();
+        stroll(frame);
+      }
       shadow();
       const around=walk.on ? eye.position : focusPoint;
       const radius=walk.on ? 480 : 40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
@@ -473,7 +503,9 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       vehicles.draw(alpha);
       life?.draw(alpha,dt,around,radius,walk.on ? streetView : undefined); trains?.draw(dt,around,walk.on ? 1500 : radius);
       real?.traffic.draw(dt,around,radius); real?.walkers.draw(dt,around,radius);   // the outer boroughs' streets, streamed with the tiles
-      real?.view(around.x,around.z,walk.on ? 1500 : radius);
+      // Streaming hook. A newly published tile must also appear in the cached shadow map.
+      if (real?.view(around.x,around.z,walk.on ? 1500 : radius,walk.on ? undefined : camera))
+        renderer.shadowMap.needsUpdate=true;
       if (walk.on) { /* the walker moves the view, not the map camera */ }
       else if (state.follow && state.selected?.kind==='person') center(crowd.anchor(state.selected.id));
       else {

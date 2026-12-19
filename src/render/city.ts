@@ -60,6 +60,37 @@ function inside(x: number, z: number, r: Ring) {
 const inPolygon = (x: number, z: number, rings: Ring[]) => inside(x, z, rings[0]) && (rings.length === 1 || !rings.slice(1).some(h => inside(x, z, h)));
 const bbox = (r: Ring) => { const b = [Infinity, -Infinity, Infinity, -Infinity]; for (const p of r) { b[0] = Math.min(b[0], p.x); b[1] = Math.max(b[1], p.x); b[2] = Math.min(b[2], p.y); b[3] = Math.max(b[3], p.y); } return b; };
 
+// Index ground-level obstacles by their actual extent, including footprints that straddle
+// a tile boundary. The 4 m occupancy samples used for vegetation are too coarse for a camera.
+class WalkGrid {
+  private polygons = new Map<number, Ring[][]>();
+  private trunks = new Map<number, number[]>();
+  add(rings: Ring[], b = bbox(rings[0])) {
+    for (let i = Math.floor(b[0]/32); i <= Math.floor(b[1]/32); i++)
+      for (let j = Math.floor(b[2]/32); j <= Math.floor(b[3]/32); j++) {
+        const key = i*4096+j, list = this.polygons.get(key);
+        if (list) list.push(rings); else this.polygons.set(key, [rings]);
+      }
+  }
+  trees(data: number[]) {
+    for (let k = 0; k < data.length; k += 4) {
+      const x = data[k], z = data[k+1], r = .36*data[k+2] + .3;
+      for (let i = Math.floor((x-r)/32); i <= Math.floor((x+r)/32); i++)
+        for (let j = Math.floor((z-r)/32); j <= Math.floor((z+r)/32); j++) {
+          const key = i*4096+j, list = this.trunks.get(key);
+          if (list) list.push(x,z,r*r); else this.trunks.set(key, [x,z,r*r]);
+        }
+    }
+  }
+  has(x: number, z: number) {
+    const key = Math.floor(x/32)*4096 + Math.floor(z/32);
+    const trees = this.trunks.get(key);
+    if (trees) for (let i = 0; i < trees.length; i += 3)
+      if ((x-trees[i])**2 + (z-trees[i+1])**2 < trees[i+2]) return true;
+    return this.polygons.get(key)?.some(r => inPolygon(x,z,r)) ?? false;
+  }
+}
+
 /** Growable vertex soup for one chunk: position, normal, colour, plus a free vec3 for the shader. */
 class Soup {
   p: number[] = []; n: number[] = []; c: number[] = []; f: number[] = []; i: number[] = [];
@@ -233,7 +264,7 @@ function flat(s: Soup, rings: Ring[], y: Height, col: T.Color, kind = 0, n = UP)
   }
 }
 /** Vertical walls around each ring from y0 to y1, facing out of the solid. u runs along the wall in metres. */
-function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, style: number, seed: number, inward = false,
+function walls(s: Soup, rings: Ring[], y0: Height, y1: Height, col: T.Color, style: number, seed: number, inward = false,
   edgeStyle?: (mx: number, mz: number, nx: number, nz: number, edge: number) => number) {
   rings.forEach((r, k) => {
     const ccw = area(r) > 0;
@@ -256,7 +287,7 @@ function walls(s: Soup, rings: Ring[], y0: number, y1: Height, col: T.Color, sty
         u0 = 0; u1 = Math.max(kind === ROW && L >= 4.5 ? 2 : 1, Math.round(L / bay));
       }
       const f2 = Math.max(0, kind >= ROW ? Math.round(height * 10) : Math.floor(height)) + Math.min(seed, .999);
-      const a0 = s.vert(a.x, y0, a.y, nx, 0, nz, col, u0, st, f2), b0 = s.vert(b.x, y0, b.y, nx, 0, nz, col, u1, st, f2);
+      const a0 = s.vert(a.x, at(y0,a), a.y, nx, 0, nz, col, u0, st, f2), b0 = s.vert(b.x, at(y0,b), b.y, nx, 0, nz, col, u1, st, f2);
       const b1 = s.vert(b.x, at(y1, b), b.y, nx, 0, nz, col, u1, st, f2), a1 = s.vert(a.x, at(y1, a), a.y, nx, 0, nz, col, u0, st, f2);
       // the triangle a0,b0,b1 faces (-dz,dx); flip it when outward is the other way
       if (-dz * nx + dx * nz > 0) s.i.push(a0, b0, b1, a0, b1, a1); else s.i.push(a0, b1, b0, a0, a1, b1);
@@ -425,7 +456,31 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
 
   // ---------------------------------------------------------------- streets and bridges
   const landBoxes = land.map(r => bbox(r[0]));
-  const onLand = (x: number, z: number) => land.some((rings, k) => { const b = landBoxes[k]; return x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, rings); });
+  // Each street checks its borough. Bin the long coastlines by northing so that
+  // a tile's last slice needn't scan thousands of distant edges for every street.
+  const coast = land.map(rings => {
+    const rows = new Map<number, T.Vector2[]>();
+    for (const ring of rings) for (let i = 0, j = ring.length-1; i < ring.length; j=i++) {
+      const a = ring[i], b = ring[j];
+      for (let row = Math.floor(Math.min(a.y,b.y)/100); row <= Math.floor(Math.max(a.y,b.y)/100); row++) {
+        const edges = rows.get(row);
+        if (edges) edges.push(a,b); else rows.set(row,[a,b]);
+      }
+    }
+    return rows;
+  });
+  const inland = (x: number, z: number, k: number) => {
+    const b = landBoxes[k];
+    if (x < b[0] || x > b[1] || z < b[2] || z > b[3]) return false;
+    const edges = coast[k].get(Math.floor(z/100));
+    let inside = false;
+    if (edges) for (let i = 0; i < edges.length; i+=2) {
+      const a = edges[i], b = edges[i+1];
+      if ((a.y > z) !== (b.y > z) && x < a.x + (z-a.y)*(b.x-a.x)/(b.y-a.y)) inside = !inside;
+    }
+    return inside;
+  };
+  const onLand = (x: number, z: number) => land.some((_, k) => inland(x,z,k));
   const decodeRoads = (data: CityMap['roads'], grid: number, bits?: string, names = map.names) =>
     data.map(([cls, width, flags, name, packed], i) => {
       const oneway = !!(flags & 16) || bits?.[i] === '1', lanes = (flags >> 5) & 15;
@@ -438,8 +493,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   /** the NYC borough code (1 Manhattan, 2 Bronx, 3 Brooklyn, 4 Queens, 5 Staten Island) at (x, z), 0 off the city's land */
   const boroughAt = (x: number, z: number) => {
     for (let k = 0; k < map.land.length; k++) {
-      const b = landBoxes[k];
-      if (x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPolygon(x, z, land[k])) return map.land[k][0];
+      if (inland(x,z,k)) return map.land[k][0];
     }
     return 0;
   };
@@ -468,11 +522,11 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     }
   }
   const seams = new Map<number, number>();
-  const markings = (roads: ReturnType<typeof decodeRoads>) => {
+  const markings = (roads: ReturnType<typeof decodeRoads>, chunks?: Map<number, Soup>) => {
     // ---------------------------------------------------------------- road markings (NYC DOT standard)
     // two-way streets: double yellow centre line; lane lines: 10 ft white dashes with 30 ft gaps; high-visibility
     // "ladder" crosswalks and stop bars at every junction; a pale concrete curb along each edge
-    const paint = new Soup();
+    const result = new Soup();
     const jkey = (p: T.Vector2) => p.x * 100000 + p.y;
     const degree = new Map<number, number>(), jwidth = new Map<number, number>();
     const minor = new Set<number>();
@@ -497,6 +551,14 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
           const a = pts[i - 1], b = pts[i], L = cum[i] - cum[i - 1], dx = (b.x - a.x) / L, dz = (b.y - a.y) / L, rx = -dz, rz = dx;
           const x0 = a.x + dx * (a0 - cum[i - 1]) + rx * off, z0 = a.y + dz * (a0 - cum[i - 1]) + rz * off;
           const x1 = x0 + dx * (a1 - a0), z1 = z0 + dz * (a1 - a0);
+          // Keep the Manhattan-wide paint pass out of distant street views.
+          let paint = result;
+          if (chunks) {
+            const key = Math.floor(x0/2000)*4096 + Math.floor(z0/2000);
+            const chunk = chunks.get(key);
+            if (chunk) paint = chunk;
+            else chunks.set(key, paint = new Soup());
+          }
           const v = paint.vert(x0 - rx * hw, y, z0 - rz * hw, 0, 1, 0, c);
           paint.vert(x0 + rx * hw, y, z0 + rz * hw, 0, 1, 0, c);
           paint.vert(x1 + rx * hw, y, z1 + rz * hw, 0, 1, 0, c);
@@ -547,7 +609,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         else if (!r.oneway) strip(bar - .25, bar + .25, -half / 2, half / 2 - .3, WHITE);
       }
     }
-    return paint;
+    return result;
   };
   const buildRoads = (roads: ReturnType<typeof decodeRoads>) => {
     const bridgeEnds = new Map<string, number>();
@@ -555,12 +617,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     for (const r of roads) if (r.bridge) for (const p of [r.pts[0], r.pts.at(-1)!]) bridgeEnds.set(endKey(p), (bridgeEnds.get(endKey(p)) ?? 0) + 1);
     const heightAt = (r: typeof roads[number], p: T.Vector2, along: number, length: number) => {
       if (!r.bridge) return 0;
-      const c = crossings.get(r.name);
+      // The separate Brooklyn foot and cycle ways otherwise use a generic viaduct
+      // height and hang well below the cars, leaving water visible down the centre.
+      const promenade = r.name === 'Brooklyn Bridge Promenade';
+      const cycleway = r.name === 'Brooklyn Bridge Bicycle Path';
+      const c = crossings.get(promenade || cycleway ? 'Brooklyn Bridge' : r.name);
       if (c && c.wet.length) {
         let d = Infinity;
         for (const s of c.wet) d = Math.min(d, s.distanceToSquared(p));
         const ramp = Math.max(250, c.deck * 9);
-        return c.deck * T.MathUtils.smootherstep(1 - Math.sqrt(d) / ramp, 0, 1);
+        return (c.deck + (promenade ? 3 : cycleway ? .15 : 0)) * T.MathUtils.smootherstep(1 - Math.sqrt(d) / ramp, 0, 1);
       }
       // overpasses and viaducts: a storey per layer, ramped where the bridge meets the ground
       const H = 5.5 * Math.max(1, r.layer), ramp = 45;
@@ -575,7 +641,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       if (r.pts.length < 2) continue;
       let length = 0;
       for (let i = 1; i < r.pts.length; i++) length += r.pts[i].distanceTo(r.pts[i - 1]);
-      const s = r.bridge ? decks : street, half = r.width / 2, base = ROAD_Y[r.cls];
+      const s = r.bridge ? decks : street, half = r.bridge && r.name === 'Brooklyn Bridge Promenade' ? 2.9 : r.width / 2, base = ROAD_Y[r.cls];
       col.setHex(ROAD[r.cls]);
       if (r.bridge) col.multiplyScalar(1.08);
       let along = 0;
@@ -690,7 +756,10 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     shader.fragmentShader = 'uniform float cover; varying vec2 vPaint;\n' + shader.fragmentShader.replace('#include <color_fragment>',
       '#include <color_fragment>\nfloat mpp=length(fwidth(vPaint));\ndiffuseColor.a*=(1.-smoothstep(.35,.9,mpp))*(1.-cover);');
   };
-  add(markings(roads).geometry(), paintMaterial, false, 1);
+  const paintChunks = new Map<number, Soup>();
+  markings(roads, paintChunks);
+  for (const lines of paintChunks.values()) add(lines.geometry(), paintMaterial, false, 1);
+  paintChunks.clear();
   // ---------------------------------------------------------------- trains: track heights and street bearings
   const SEG = 40, segGrid = new Map<string, [T.Vector3, T.Vector3, number][]>();
   ways.forEach(wy => { for (let i = 1; i < wy.pts.length; i++) {
@@ -731,7 +800,10 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   };
 
   // bridge towers: two near the shores of each suspension crossing, where the deck leaves the land
+  const obstacles = new WalkGrid();
+  for (const rings of waters) obstacles.add(rings);
   const towers = new Soup();
+  const brooklynTowers = [new T.Vector2(-1082.25, 5633), new T.Vector2(-746.75, 5984.25)];
   // main cables, backstays and suspenders as thin lines: they read at any distance, where a 0.5 m tube would vanish
   const wire: number[] = [], wireCol: number[] = [];
   const line = (a: T.Vector3, b: T.Vector3, c: T.Color) => { wire.push(a.x, a.y, a.z, b.x, b.y, b.z); wireCol.push(c.r, c.g, c.b, c.r, c.g, c.b); };
@@ -744,8 +816,10 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const d = p.distanceToSquared(o); if (d > best) { best = d; A = p; B = o; }
     }
     for (const o of c.wet) { const d = o.distanceToSquared(A); if (d > best) { best = d; B = o; } }
+    // Brooklyn has surveyed tower footprints. Use the same centres for masonry and cables.
+    if (style === 2) [A, B] = brooklynTowers;
     const dir = B.clone().sub(A).normalize(), side = new T.Vector2(-dir.y, dir.x);
-    const span = A.distanceTo(B), inset = Math.min(60, span * .08);
+    const span = A.distanceTo(B), inset = style === 2 ? 0 : Math.min(60, span * .08);
     const deck = c.deck, cable = col.setHex(colour).multiplyScalar(.7).clone();
     const tA = A.clone().addScaledVector(dir, inset), tB = B.clone().addScaledVector(dir, -inset), main = tA.distanceTo(tB);
     const P = (v: T.Vector2, s: number, y: number) => new T.Vector3(v.x + side.x * s * 13, y, v.y + side.y * s * 13);
@@ -770,22 +844,31 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
     for (const [end, sign] of [[A, 1], [B, -1]] as [T.Vector2, number][]) {
       const c0 = end.clone().addScaledVector(dir, inset * sign);
       for (const s of [-1, 1]) {              // a leg either side of the deck, joined by an arch
-        const leg = c0.clone().addScaledVector(side, s * 13), hw = 4.5, hd = 6;
+        const leg = c0.clone().addScaledVector(side, s * (style === 2 ? 16 : 13)), hw = style === 2 ? 2 : 4.5, hd = 6;
         const ring = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([u, v]) => leg.clone().addScaledVector(dir, v).addScaledVector(side, u));
-        walls(towers, [ring], -2, height, col.setHex(colour), style, hash(Math.round(c0.x)));
+        obstacles.add([ring]);
+        walls(towers, [ring], -2, height, col.setHex(colour), 7, 0);
         flat(towers, [ring], height, col.setHex(colour), 10);
       }
       const ring = [[-17, -4], [17, -4], [17, 4], [-17, 4]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
-      walls(towers, [ring], height * .78, height * .9, col.setHex(colour), 4, 0);
+      walls(towers, [ring], height * .78, height * .9, col.setHex(colour), 7, 0);
       flat(towers, [ring], height * .9, col.setHex(colour), 10);
       if (style === 2) {
         // the Brooklyn Bridge's granite towers: a solid masonry wall between the legs up to the deck, then the twin
         // Gothic arches the roadway passes through (the wall between and around them is filled in above the arches)
         const fill = [[-13, -3], [13, -3], [13, 3], [-13, 3]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
-        walls(towers, [fill], -2, deck - 1, col.setHex(colour), 2, 0);
+        obstacles.add([fill]);
+        walls(towers, [fill], -2, deck - 1, col.setHex(colour), 7, 0);
         const mid = [[-2.5, -3.5], [2.5, -3.5], [2.5, 3.5], [-2.5, 3.5]].map(([u, v]) => c0.clone().addScaledVector(dir, v).addScaledVector(side, u));
-        walls(towers, [mid], -2, height * .78, col.setHex(colour), 2, 0);
-        walls(towers, [fill], deck + 28, height * .78, col.setHex(colour), 2, 0);
+        walls(towers, [mid], -2, height * .78, col.setHex(colour), 7, 0);
+        for (const sign of [-1, 1]) {
+          // Two pitched arch heads meet above each open traffic lane.
+          for (const [lo,hi] of [[2.5,8.25],[8.25,14]]) {
+            const arch = [[lo,-3],[hi,-3],[hi,3],[lo,3]].map(([u,v]) => c0.clone().addScaledVector(dir,v).addScaledVector(side,sign*u));
+            const peak = (x: number, z: number) => height*.78 - Math.abs(((x-c0.x)*side.x + (z-c0.y)*side.y)*sign-8.25)*1.7;
+            walls(towers, [arch], peak, height*.78, col.setHex(colour), 7, 0);
+          }
+        }
       }
     }
   }
@@ -830,11 +913,36 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       const sd = hash(k * 11 + i * 7); for (let v = 0; v < 6; v++) signSeed.push(sd);
     }
   };
+  // The four Queensboro steel bents are mapped as narrow 110 m building envelopes.
+  // Keep their footprints and height, but leave the deck open between the two legs.
+  const queensboro = (r: Ring, top: number, style: number) => {
+    if (style !== 2 || top !== 110 || r.length !== 4 || r[0].x < 2200 || r[0].x > 3000 ||
+        Math.abs(r[0].y - (.575*r[0].x - 1355)) > 20) return false;
+    const [a,b,c,d] = r;
+    if (a.distanceTo(b) > 6 || Math.abs(b.distanceTo(c)-33) > 2) return false;
+    const member = (ring: Ring, y: number, h: number, colour: number) => {
+      walls(towers, [ring], y, h, col.setHex(colour), 7, 0);
+      flat(towers, [ring], h, col, 10);
+      if (y < 0) obstacles.add([ring]);
+    };
+    for (const [u,v] of [[0,.105],[.895,1]]) {
+      const leg = [a.clone().lerp(d,u), b.clone().lerp(c,u), b.clone().lerp(c,v), a.clone().lerp(d,v)];
+      member(leg, -2, 35, 0x88847e);
+      member(leg, 35, top, 0x627885);
+    }
+    for (const h of [36,62,84,108]) member(r,h-2,h,0x6c838f);
+    return true;
+  };
   // every footprint first, so each wall knows whether another building stands against it
-  const allRings = map.buildings.map(([, base, top, , , packed]) => {
+  const allRings = map.buildings.map(([style, base, top, , , packed]) => {
     const rings = packed.map(r => unpack(r, q)).filter(r => r.length >= 3);
     if (!rings.length || top - base < .5) return rings;
     const b = bbox(rings[0]);
+    // Suppress the two solid mapped envelopes that would close the arches and add office windows.
+    if (Math.abs(top-82.9) < .1 && brooklynTowers.some(t =>
+      Math.abs((b[0]+b[1])/2-t.x) < 2 && Math.abs((b[2]+b[3])/2-t.y) < 2)) return [];
+    if (queensboro(rings[0], top, style)) return [];
+    if (base < 1.9) obstacles.add(rings, b);
     for (let i = Math.max(0, Math.floor((b[0] - gx0) / GX)); i <= Math.min(GW - 1, Math.floor((b[1] - gx0) / GX)); i++)
       for (let j = Math.max(0, Math.floor((b[2] - gz0) / GX)); j <= Math.min(GH - 1, Math.floor((b[3] - gz0) / GX)); j++)
         if (!built[j * GW + i] && inPolygon(gx0 + (i + .5) * GX, gz0 + (j + .5) * GX, rings)) built[j * GW + i] = 1;
@@ -1218,6 +1326,7 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       for (const mesh of [crowns, trunks]) { mesh.computeBoundingSphere(); mesh.castShadow = mesh.receiveShadow = true; parent.add(mesh); groves.add(mesh); }
     }
   };
+  obstacles.trees(trees);
   plant(trees, scene, CHUNK / 2);
   const summer = new T.Color(1, 1, 1), fall = new T.Color(1.55, .98, .42), bare = new T.Color(.78, .66, .58);
 
@@ -1315,17 +1424,18 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   // dropped when it moves away: streets, parks, water, every building extruded to its mapped height, shop signs.
   type Tile = { q: number; names?: string[]; roads: [number, number, number, number, number[]][]; buildings: CityMap['buildings']; green: [string, number[][]][]; water: [number, number[][]][]; shops: number[][] };
   const TILE = 2000, phoneLike = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches, MAXT = phoneLike ? 6 : 14;
-  const tileCells = new Map<string, { ox: number; oz: number; cells: Uint8Array }>();
+  const tileObstacles = new Map<string, WalkGrid>();
   const traffic = boroughTraffic(scene, w);
   const walkers = boroughPeople(scene, w, boroughAt);
   const unpainted = new Map<string, ReturnType<typeof decodeRoads>>();
   let directions: Record<string, string> = {};
   const tileSet = new Set<string>(), loaded = new Map<string, T.Group>(), pending = new Set<string>(), queue: [string, Tile][] = [];
+  let indexed = false;
   fetch(import.meta.env.BASE_URL + 'maps/nyc/index.json').then(r => r.json()).then((ix: { tiles: [number, number, number][]; oneway?: Record<string, string>; junctions?: number[][] }) => {
     directions = ix.oneway ?? {};
     for (const [x, z, width] of ix.junctions ?? []) seams.set(x * 100000 + z, width / 2);
     for (const [i, j] of ix.tiles) tileSet.add(`${i},${j}`);
-  }).catch(() => { /* tiles are optional: Manhattan alone still works */ });
+  }).catch(() => { /* tiles are optional: Manhattan alone still works */ }).finally(() => { indexed = true; });
   // One shared flight of stone steps. Doors and stoops use the same first bay on the street wall.
   const steps = new T.Shape();
   steps.moveTo(0, 0); steps.lineTo(0, 1.05); steps.lineTo(.7, 1.05);
@@ -1335,15 +1445,18 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   steps.closePath();
   const stoopGeometry = new T.ExtrudeGeometry(steps, { depth: 1.65, bevelEnabled: false }).translate(0, 0, -.825).rotateY(-Math.PI/2);
   const stoopMaterial = new T.MeshLambertMaterial({ color: 0x90796b });
-  const buildTile = (d: Tile, ti: number, tj: number) => {
+  // Geometry stays private until the last slice. Panning away can discard the generator
+  // without publishing phantom collisions, traffic, or half-built meshes.
+  function* buildTile(d: Tile, ti: number, tj: number) {
     // 4 m building cells over the tile (plus a margin), so street and park trees stay out of buildings
     const ox = ti * TILE - 100, oz = tj * TILE - 100, CW = (TILE + 200) / 4, cells = new Uint8Array(CW * CW);
     const cellAt = (x: number, z: number) => { const i = Math.floor((x - ox) / 4), j = Math.floor((z - oz) / 4); return i < 0 || j < 0 || i >= CW || j >= CW ? -1 : j * CW + i; };
-    tileCells.set(`${ti},${tj}`, { ox, oz, cells });
+    const solids = new WalkGrid();
     const g = new T.Group(), tq = d.q, gr = new Soup(), wa = new Soup(), bs = new TileBuildings(d.buildings.length);
     const id = `${ti},${tj}`, tileRoads = decodeRoads(d.roads, tq, directions[id] ?? '', d.names ?? []);
     labels.add(id, tileRoads);
     const local = buildRoads(tileRoads);
+    yield;
     const nearest = frontages(tileRoads, gr), stoops: number[] = [], signs = d.shops.slice();
     // Mapped shop boards take precedence over inferred retail, including on mixed-use blocks.
     const shops = new Map<number, number[][]>();
@@ -1354,14 +1467,24 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         if (list) list.push(sign); else shops.set(key, [sign]);
       }
     }
-    unpainted.set(id, tileRoads);
-    traffic.load(id, local.ways); walkers.load(id, local.ways);
-    for (const [kind, rings] of d.green) flat(gr, rings.map(r => unpack(r, tq)), .04 + (kind === 'park' || kind === 'wood' ? 0 : .02), col.setHex(GREEN[kind] ?? 0x8db06c), kind === 'sand' ? 4 : 1);
-    for (const [, rings] of d.water) { const rs = rings.map(r => unpack(r, tq)), b = bbox(rs[0]); flat(wa, rs, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x2f5062 : 0x4a6f80), 2); }
-    d.buildings.forEach(([style, base, top, colour, roofColour, packed, roof]) => {
+    const openSpace = new WalkGrid();
+    const parks = d.green.map(([kind, packed]) => {
+      const rings = packed.map(r => unpack(r, tq));
+      flat(gr, rings, .04 + (kind === 'park' || kind === 'wood' ? 0 : .02), col.setHex(GREEN[kind] ?? 0x8db06c), kind === 'sand' ? 4 : 1);
+      if (kind === 'pitch' || kind === 'play' || kind === 'track' || kind === 'sand') openSpace.add(rings);
+      return {kind, rings};
+    });
+    for (const [, rings] of d.water) {
+      const rs = rings.map(r => unpack(r, tq)), b = bbox(rs[0]);
+      solids.add(rs, b); openSpace.add(rs, b);
+      flat(wa, rs, .07, col.setHex((b[1] - b[0]) * (b[3] - b[2]) > 4e5 ? 0x2f5062 : 0x4a6f80), 2);
+    }
+    yield;
+    const building = ([style, base, top, colour, roofColour, packed, roof]: CityMap['buildings'][number]) => {
       const rings = packed.map(r => unpack(r, tq)).filter(r => r.length >= 3);
       if (!rings.length || top - base < .5) return;
       const fb = bbox(rings[0]);
+      if (base < 1.9) solids.add(rings, fb);
       for (let x = Math.floor(fb[0] / 4) * 4 + 2; x < fb[1]; x += 4) for (let z = Math.floor(fb[2] / 4) * 4 + 2; z < fb[3]; z += 4) {
         const c = cellAt(x, z); if (c >= 0 && !cells[c] && inPolygon(x, z, rings)) cells[c] = 1;
       }
@@ -1459,9 +1582,13 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       if (pitched) hip(bs, r, x, z, dx, dz, Math.max(0, length - width * (.38 + .45 * street.block)), eave, top, col);
       else if ((shape === 1 || shape === 2) && rings.length === 1 && inside(x, z, r)) crown(bs, r, Math.max(base, eave), top, shape, col);
       else flat(bs, rings, eave, col, 10);
-    });
+    };
+    for (let i = 0; i < d.buildings.length; i++) {
+      building(d.buildings[i]);
+      if (i % 256 === 255) yield;
+    }
     // trees: London planes and honey locusts along local streets, scattered stands in parks and woods
-    const tt: number[] = [], free = (x: number, z: number) => { const c = cellAt(x, z); return c >= 0 && !cells[c]; };
+    const tt: number[] = [], free = (x: number, z: number) => { const c = cellAt(x, z); return c >= 0 && !cells[c] && !openSpace.has(x, z); };
     for (const [cls, width, flags, , packed] of d.roads) {
       if (cls !== 1 || flags & 1) continue;
       const pts = unpack(packed, tq);
@@ -1475,14 +1602,18 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         }
       }
     }
-    d.green.forEach(([kind, rings], gi) => {
-      const rate = density[kind]; if (!rate) return;
-      const rs = rings.map(r => unpack(r, tq)), b = bbox(rs[0]), n = Math.min(3000, Math.round((b[1] - b[0]) * (b[3] - b[2]) * rate));
+    yield;
+    for (const [gi, {kind, rings: rs}] of parks.entries()) {
+      const rate = density[kind]; if (!rate) continue;
+      const b = bbox(rs[0]), n = Math.min(3000, Math.round((b[1] - b[0]) * (b[3] - b[2]) * rate));
       for (let k = 0; k < n; k++) {
         const x = b[0] + hash(gi * 7919 + k * 2 + ti * 131) * (b[1] - b[0]), z = b[2] + hash(gi * 7919 + k * 2 + 1 + tj * 137) * (b[3] - b[2]);
         if (free(x, z) && inPolygon(x, z, rs)) tt.push(x, z, .75 + hash(k * 31 + gi) * .6, hash(k * 17 + gi * 3));
       }
-    });
+      if (n > 512) yield;
+    }
+    solids.trees(tt);
+    yield;
     plant(tt, g, tt.length > 16000 ? TILE / 4 : TILE / 2);
     const part = (s: Soup, m: T.Material, shadow = false) => { if (!s.i.length) return; const mesh = new T.Mesh(s.geometry(), m); mesh.receiveShadow = true; mesh.castShadow = shadow; g.add(mesh); };
     part(local.street, roadMaterial); part(local.decks, deckMaterial, true);
@@ -1494,13 +1625,16 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         stairs.setMatrixAt(i / 3, m.makeRotationY(stoops[i+2]).setPosition(stoops[i], 0, stoops[i+1]));
       stairs.receiveShadow = true; g.add(stairs);
     }
+    tileObstacles.set(id, solids);
+    unpainted.set(id, tileRoads);
+    traffic.load(id, local.ways); walkers.load(id, local.ways);
     return g;
-  };
+  }
   const drop = (key: string) => {
     const g = loaded.get(key); if (!g) return;
     unpainted.delete(key);
     traffic.drop(key); walkers.drop(key); labels.drop(key);
-    tileCells.delete(key);
+    tileObstacles.delete(key);
     scene.remove(g); loaded.delete(key);
     g.traverse(o => {
       if (!(o instanceof T.Mesh)) return;
@@ -1509,8 +1643,10 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       if (o instanceof T.InstancedMesh) { groves.delete(o); o.dispose(); }
     });
   };
+  const lensTarget = new T.Vector3();
+  let job: {key: string; work: ReturnType<typeof buildTile>} | undefined;
   /** Keeps the tiles within reach of the view loaded (nearest first, a couple of fetches at a time) and builds at most one per frame. */
-  const view = (x: number, z: number, radius: number) => {
+  const view = (x: number, z: number, radius: number, lens?: T.OrthographicCamera) => {
     const streetView = scene.fog instanceof T.Fog && scene.fog.far <= 1500;
     const fog = streetView ? 1500 : Infinity;
     for (const mesh of groves) {
@@ -1521,17 +1657,34 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
         mesh.geometry = streetView && distance > (r+180)**2 ? distantCrown : crownGeometry;
     }
     if (!tileSet.size) return;
-    const R = T.MathUtils.clamp(radius, 1500, 6000), want: [string, number][] = [];
+    const R = T.MathUtils.clamp(radius, 1500, 6000), want: [string, number, number][] = [];
+    // The map is rotated and foreshortened. Prefer visible corners over closer off-screen
+    // tiles, with a little hysteresis to avoid swapping two edge tiles on every pan.
+    const yaw = lens ? Math.atan2(lens.position.x-x, lens.position.z-z) : 0;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const halfW = lens ? lens.right/lens.zoom : 0;
+    const halfH = lens ? lens.top/lens.zoom * lens.position.distanceTo(lensTarget.set(x,0,z))/lens.position.y : 0;
     for (let i = Math.floor((x - R) / TILE); i <= Math.floor((x + R) / TILE); i++)
       for (let j = Math.floor((z - R) / TILE); j <= Math.floor((z + R) / TILE); j++) {
         const key = `${i},${j}`;
-        if (tileSet.has(key)) want.push([key, Math.hypot((i + .5) * TILE - x, (j + .5) * TILE - z)]);
+        if (!tileSet.has(key)) continue;
+        const dx = (i + .5) * TILE - x, dz = (j + .5) * TILE - z, distance = Math.hypot(dx,dz);
+        const edge = Math.hypot(Math.max(0,Math.abs(c*dx-s*dz)-halfW), Math.max(0,Math.abs(s*dx+c*dz)-halfH));
+        want.push([key, distance, edge + distance*.12 - (loaded.has(key) ? 70 : 0)]);
       }
-    want.sort((a, b) => a[1] - b[1]);
+    want.sort((a, b) => a[2] - b[2]);
     const keep = new Set(want.slice(0, MAXT).map(([k]) => k));
-    for (const key of [...loaded.keys()]) if (!keep.has(key)) drop(key);
+    if (job && !keep.has(job.key)) job = undefined;
+    for (let i = queue.length-1; i >= 0; i--) if (!keep.has(queue[i][0])) queue.splice(i,1);
+    // Keep recently zoomed-out neighbours resident until their slots are needed. A close
+    // inspection and return to the same map should not rebuild the entire neighbourhood.
+    for (const key of loaded.keys()) {
+      const [i,j] = key.split(',').map(Number);
+      if (Math.hypot((i+.5)*TILE-x,(j+.5)*TILE-z) > 8500) drop(key);
+    }
     for (const key of keep) {
-      if (loaded.has(key) || pending.has(key) || queue.some(([id]) => id === key) || pending.size >= 2) continue;
+      if (pending.size >= 2 || queue.length + pending.size >= 3) break;
+      if (loaded.has(key) || job?.key === key || pending.has(key) || queue.some(([id]) => id === key)) continue;
       pending.add(key);
       fetch(`${import.meta.env.BASE_URL}maps/nyc/${key.replace(',', '_')}.json`).then(r => r.json()).then((d: Tile) => queue.push([key, d]))
         .catch(() => tileSet.delete(key)).finally(() => pending.delete(key));
@@ -1548,23 +1701,42 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
       unpainted.delete(id);
       return;
     }
-    const next = queue.shift();
-    if (next && keep.has(next[0]) && !loaded.has(next[0])) { const [ti, tj] = next[0].split(',').map(Number), g = buildTile(next[1], ti, tj); loaded.set(next[0], g); scene.add(g); }
+    if (!job) for (const key of keep) {
+      const i = queue.findIndex(([id]) => id === key);
+      if (i < 0) continue;
+      const [ti, tj] = key.split(',').map(Number);
+      job = {key, work: buildTile(queue.splice(i,1)[0][1], ti, tj)};
+      break;
+    }
+    if (!job) return;
+    const deadline = performance.now() + (lens ? 9 : 4);
+    do {
+      const result = job.work.next();
+      if (!result.done) continue;
+      if (loaded.size >= MAXT) for (const id of loaded.keys()) {
+        if (!keep.has(id)) { drop(id); break; }
+      }
+      loaded.set(job.key, result.value); scene.add(result.value);
+      job = undefined;
+      return true;
+    } while (performance.now() < deadline);
   };
   /** Whether a walker at (x, z) would be inside a building or in the water (first-person walking). */
   const solid = (x: number, z: number) => {
     if (!onLand(x, z)) return true;
-    const i = Math.floor((x - gx0) / GX), j = Math.floor((z - gz0) / GX);
-    if (i >= 0 && j >= 0 && i < GW && j < GH && built[j * GW + i]) return true;
-    const t = tileCells.get(`${Math.floor(x / TILE)},${Math.floor(z / TILE)}`);
-    if (!t) return false;
-    const ci = Math.floor((x - t.ox) / 4), cj = Math.floor((z - t.oz) / 4), CW = (TILE + 200) / 4;
-    return ci >= 0 && cj >= 0 && ci < CW && cj < CW && t.cells[cj * CW + ci] === 1;
+    if (obstacles.has(x,z)) return true;
+    for (const grid of tileObstacles.values()) if (grid.has(x,z)) return true;
+    return false;
   };
-  /** Whether the buildings around (x, z) are known yet (a tile that's still loading would look like open ground). */
+  /** Wait for the tile underfoot and immediate neighbours at a seam, even if the index is still loading. */
   const ready = (x: number, z: number) => {
-    const key = `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
-    return tileSet.size > 0 && (!tileSet.has(key) || tileCells.has(key));
+    if (!indexed) return false;
+    for (let i = Math.floor((x-60)/TILE); i <= Math.floor((x+60)/TILE); i++)
+      for (let j = Math.floor((z-60)/TILE); j <= Math.floor((z+60)/TILE); j++) {
+        const key = `${i},${j}`;
+        if (tileSet.has(key) && !loaded.has(key)) return false;
+      }
+    return true;
   };
   // the whole city's land, for the camera's limits (New Jersey, traced last, is left out)
   const extent = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
