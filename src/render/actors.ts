@@ -5,7 +5,8 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { ACTIVITY_COLOR } from '../sim/data.ts';
 import { isVisible } from '../sim/world.ts';
 import type { AnimalKind, Person, Rel, Vec2, WorldState } from '../sim/types.ts';
-import { animalGeometry, buildingEntrance, carGeometry, personGeometry } from './assets.ts';
+import { animalGeometry, buildingEntrance, carGeometry } from './assets.ts';
+import { PeoplePool, lookForResident, lookForWalker, weatherKey, type PersonLook } from './people.ts';
 
 export type Mode = 'activity' | 'mood' | 'group' | 'topic';
 export type Selection = { kind:'person' | 'place'; id:number } | null;
@@ -42,7 +43,6 @@ export function contactShadows(scene:T.Scene, capacity:number) {
 export class Crowd {
   mesh: T.InstancedMesh;
   private scene:T.Scene;
-  private stride?:T.InstancedBufferAttribute;
   constructor(scene:T.Scene, geometry:T.BufferGeometry, capacity:number, material:T.Material=mat) {
     this.scene=scene;
     this.mesh = new T.InstancedMesh(geometry,material,capacity);
@@ -51,7 +51,7 @@ export class Crowd {
     scene.add(this.mesh);
     this.mesh.count=0;
   }
-  put(x:number, y:number, z:number, angle:number, scale:number, hex?:number, depth=scale, gait?:number) {
+  put(x:number, y:number, z:number, angle:number, scale:number, hex?:number, depth=scale) {
     const m=this.mesh, i=m.count;
     if (i===m.instanceMatrix.count) {
       const next=new Crowd(this.scene,m.geometry,i*2,m.material as T.Material);
@@ -66,25 +66,12 @@ export class Crowd {
     model.position.set(x,y,z); model.rotation.y=angle; model.scale.set(scale,scale,depth); model.updateMatrix();
     this.mesh.setMatrixAt(i,model.matrix);
     if (hex!==undefined) this.mesh.setColorAt(i,color.setHex(hex));
-    if (gait!==undefined) {
-      if (!this.stride || this.stride.count<this.mesh.instanceMatrix.count) {
-        const next=new T.InstancedBufferAttribute(new Float32Array(this.mesh.instanceMatrix.count*2),2);
-        next.setUsage(T.DynamicDrawUsage);
-        if (this.stride) {
-          next.array.set(this.stride.array);
-          this.mesh.geometry.dispose();
-        }
-        this.stride=next;
-        this.mesh.geometry.setAttribute('gait',next);
-      }
-      this.stride.setXY(i,gait,gait<0 ? 0 : 1);
-    }
     this.mesh.count++;
   }
   flush() {
     const {count,instanceMatrix,instanceColor}=this.mesh;
     if (!count) return;
-    for (const attribute of [instanceMatrix,instanceColor,this.stride]) if (attribute) {
+    for (const attribute of [instanceMatrix,instanceColor]) if (attribute) {
       attribute.clearUpdateRanges();
       attribute.addUpdateRange(0,count*attribute.itemSize);
       attribute.needsUpdate=true;
@@ -92,24 +79,40 @@ export class Crowd {
   }
 }
 
-export function walkingMaterial() {
-  const material=mat.clone();
-  material.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute vec2 gait;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
-      #include <begin_vertex>
-      float stride=sin(gait.x*4.7)*gait.y;
-      float leg=1.-smoothstep(.06,.8,position.y);
-      transformed.z += sign(position.x)*stride*leg*.25;
-      transformed.y += max(0.,sign(position.x)*stride)*leg*.11
-        + abs(stride)*(1.-leg)*.045;
-    `);
+// Both street systems use the same wardrobe, gait, close-up shadows and collision footprints.
+export type Walker = {
+  s0:number; v:number; side:number; seen:number; shown?:boolean;
+  seed:number; look?:PersonLook; lookKey?:number;
+};
+
+export function sidewalkCrowd(scene:T.Scene,w:WorldState,capacity:number) {
+  const people=new PeoplePool(scene,capacity), shadows=contactShadows(scene,128);
+  let key=0, close=false, x=0, z=0;
+  return {
+    begin(focus:Vec2,radius:number) {
+      people.begin(); shadows.mesh.count=0;
+      x=focus.x; z=focus.z; close=radius<=520;
+      key=weatherKey(w.weather,w.t);
+    },
+    put(p:Walker,point:{x:number;y:number;z:number},heading:number,distance:number) {
+      if (p.lookKey!==key || !p.look) {
+        p.look=lookForWalker(p.seed,key);
+        p.lookKey=key;
+      }
+      const look=p.look, d2=(point.x-x)**2+(point.z-z)**2;
+      const phase=distance*4.7/look.sy+(p.seed&1023)*.01;
+      people.put(point.x,point.y,point.z,heading,look,phase,look.pace,d2,close);
+      if (close && d2<2500) shadows.put(point.x,point.y+.03,point.z,heading,look.sx*1.15,undefined,look.sz*1.15);
+    },
+    flush() { people.flush(); shadows.flush(); },
+    personAt:(x:number,z:number,from?:Vec2)=>people.personAt(x,z,from),
   };
-  return material;
 }
 
 interface Pose extends Vec2 {
   fromX:number; fromZ:number; visible:boolean; driving:boolean; drawn:boolean;
   fromPlace:number; rider:boolean; path?:number[]; start:number; end:number; heading:number;
+  look?:PersonLook; lookTick?:number;
   carPath?:number[]; laneStart:number; laneEnd:number; markerY:number;
 }
 function capture(list:Vec2[], poses:Pose[]) {
@@ -185,8 +188,7 @@ export function vehiclePaint() {
 
 export function actors(scene:T.Scene,w:WorldState) {
   const capacity=Math.max(w.people.length,320);
-  const geo=personGeometry(), walking=walkingMaterial();
-  const body=new Crowd(scene,geo.body,capacity,walking), head=new Crowd(scene,geo.head,capacity,walking);
+  const people=new PeoplePool(scene,Math.max(256,Math.min(capacity,2048)));
   const contact=contactShadows(scene,capacity);
   const carPaint=vehiclePaint();
   const cars=new Crowd(scene,carGeometry(),capacity,carPaint);
@@ -278,6 +280,7 @@ export function actors(scene:T.Scene,w:WorldState) {
   }
   return {
     beforeStep, anchor,
+    personAt:(x:number,z:number,from?:Vec2)=>people.personAt(x,z,from),
     headlights(power:number) { darkness=power; carPaint.emissiveIntensity=power*2.4; },
     draw(alpha:number, mpp:number, dpr:number, mode:Mode, topicId:number, selected:Selection, following:boolean, center:Vec2, radius:number) {
       if (poses.length<w.people.length || animals.length<w.animals.length) beforeStep();
@@ -295,7 +298,7 @@ export function actors(scene:T.Scene,w:WorldState) {
       const markerScale=T.MathUtils.smoothstep(mpp,.16,.80);
       const markerFade=T.MathUtils.lerp(mode==='activity' ? .72 : .98,1,markerScale);
       const lampPower=darkness*T.MathUtils.smoothstep(mpp,.18,.95);
-      body.mesh.count=head.mesh.count=cars.mesh.count=contact.mesh.count=0;
+      people.begin(); cars.mesh.count=contact.mesh.count=0;
       for (let i=0;i<w.people.length;i++) {
         const p=w.people[i], pos=poses[i];
         pos.markerY=0;
@@ -315,26 +318,31 @@ export function actors(scene:T.Scene,w:WorldState) {
             lit++;
           }
         } else if (mpp<=1.55) {
-          const size=p.age<5 ? .59 : p.age<13 ? .78 : 1;
+          if (!pos.look || pos.lookTick!==w.t) {
+            pos.look=lookForResident(p,w); pos.lookTick=w.t;
+          }
+          const look=pos.look;
           const stride=Math.hypot(p.x-pos.x,p.z-pos.z);
-          const walking=p.mode==='travel' ? Math.max(0,p.pathPos-stride) : pos.path ? pos.start+stride : -1;
-          const gait=walking>=0 && Math.abs(p.x-pos.fromX)+Math.abs(p.z-pos.fromZ)>.005 ?
-            walking+p.id*.81 : -1;
-          body.put(pos.x,.12,pos.z,pos.heading,size,p.shirt,size,gait);
-          head.put(pos.x,.12,pos.z,pos.heading,size,p.skin,size,gait);
-          if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,size*1.23);
+          const distMoved=Math.abs(p.x-pos.fromX)+Math.abs(p.z-pos.fromZ);
+          const moving=(p.mode==='travel' || Boolean(pos.path)) && distMoved>.005;
+          const walkDist=p.mode==='travel' ? Math.max(0,p.pathPos-stride) : pos.path ? pos.start+stride : 0;
+          const phase=moving ? walkDist*4.7+p.id*.81 : 0;
+          const amp=moving ? look.pace : 0;
+          const distSq=(pos.x-center.x)**2+(pos.z-center.z)**2;
+          people.put(pos.x,.12,pos.z,pos.heading,look,phase,amp,distSq,mpp<=.65);
+          if (mpp<=.95) contact.put(pos.x,.15,pos.z,pos.heading,look.sx*1.15,undefined,look.sz*1.15);
         }
         if (mode==='mood') moodColor(color,p.mood);
         else if (mode==='group') color.setHex(p.group ? w.groups[p.group]?.color ?? 0xb6bcc1 : 0xb6bcc1);
         else if (mode==='topic') color.setHex(topic?.adopted[i] ? 0x30ffac : topic?.aware[i] ? 0xffb750 : 0x95a2b0);
         else color.setHex(ACTIVITY_COLOR[p.activity]);
-        const headHeight=driving || p.age>=13 ? 1.85 : p.age<5 ? 1.15 : 1.51;
+        const headHeight=driving ? 1.85 : (pos.look?.sy ?? (p.age<5 ? .59 : p.age<13 ? .78 : 1))*1.85;
         pos.markerY=headHeight + Math.min(4,mpp*2.6);
         dots.attributes.position.setXYZ(count,pos.x,pos.markerY,pos.z);
         dots.attributes.color.setXYZ(count,color.r,color.g,color.b);
         count++;
       }
-      body.flush(); head.flush(); cars.flush(); contact.flush();
+      people.flush(); cars.flush(); contact.flush();
       dots.setDrawRange(0,count);
       markers.visible=count>0;
       if (count) uploadPoints(dots,count);

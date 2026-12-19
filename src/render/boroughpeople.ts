@@ -1,9 +1,8 @@
 import * as T from 'three';
 import type { WorldState } from '../sim/types.ts';
-import { Crowd, walkingMaterial } from './actors.ts';
-import { personGeometry } from './assets.ts';
+import { sidewalkCrowd, type Walker } from './actors.ts';
 import { density } from './places.ts';
-import { CLOTHES, SKIN, walkShare, type Way } from './streets.ts';
+import { walkShare, type Way } from './streets.ts';
 
 // Sidewalk crowds for the Bronx, Brooklyn, Queens and Staten Island, streamed with the map tiles.
 // Manhattan's walkers come from streets.ts (driven by its floor-space activity grid); here each street's crowd is
@@ -17,16 +16,13 @@ const BASE = .15;                  // a typical outer-borough block next to Midt
 const KIND = [.25, .8, 1.6, 0, 2, .45];
 const hash = (n: number) => { const h = Math.sin(n * 127.1 + 311.7) * 43758.5453; return h - Math.floor(h); };
 
-type Walker = { s0: number; v: number; side: number; seen: number; body: number; skin: number; scale: number; shown?: boolean };
 type Strip = { cls: number; pts: T.Vector3[]; cum: number[]; L: number; width: number; path: boolean; share: number; seed: number;
   box: [number, number, number, number]; walkers: Walker[]; active: boolean };
 
 export function boroughPeople(scene: T.Scene, w: WorldState, boroughAt: (x: number, z: number) => number) {
-  const person = personGeometry(), walking = walkingMaterial();
-  const bodies = new Crowd(scene, person.body, 3000, walking), heads = new Crowd(scene, person.head, 3000, walking);
+  const people = sidewalkCrowd(scene, w, 3000);
   const tiles = new Map<string, Strip[]>();
-  const placed: number[] = [];                                  // x, z of every walker drawn this frame (walk collisions)
-  let clock = 0, scan = -1;
+  let clock = 0, scan = -1, scanX = 0, scanZ = 0, scanRadius = 0;
 
   function load(id: string, ways: Way[]) {
     const strips: Strip[] = [];
@@ -45,7 +41,7 @@ export function boroughPeople(scene: T.Scene, w: WorldState, boroughAt: (x: numb
       strips.push({ cls, pts, cum, L, width, path: cls >= 4, share: Math.min(1, BASE * d * kind), seed: mid.x * .37 + mid.z * 1.91,
         box, walkers: [], active: false });
     }
-    tiles.set(id, strips);
+    tiles.set(id, strips); scan = -1;
   }
   function drop(id: string) { tiles.delete(id); }
 
@@ -65,24 +61,24 @@ export function boroughPeople(scene: T.Scene, w: WorldState, boroughAt: (x: numb
       const s = k.seed;
       return { s0: hash(s + j * 1.37) * k.L * 2, v: (hash(s * 7.13 + j) < .5 ? -1 : 1) * (1.15 + hash(j * 3.1 + s) * .45),
         side: k.path ? (hash(j * 5.7 + s) - .5) * Math.max(1, k.width - 1) : (hash(j * 9.1 + s) < .5 ? -1 : 1) * (k.width / 2 + 1.2 + hash(j * 2.3 + s) * 1.6),
-        seen: hash(j * 11.3 + s * 1.9), body: CLOTHES[Math.floor(hash(j * 13.7 + s) * CLOTHES.length)],
-        skin: SKIN[Math.floor(hash(j * 17.9 + s) * SKIN.length)], scale: .92 + hash(j * 19.3 + s) * .16 };
+        seen: hash(j * 11.3 + s * 1.9), seed: Math.floor(hash(j * 13.7 + s) * 0x100000000) };
     });
   }
 
   /** dt: real seconds (0 while paused); focus and radius: what the camera can see. */
   function draw(dt: number, focus: T.Vector3, radius: number) {
     clock += Math.min(.1, dt);
-    bodies.mesh.count = heads.mesh.count = 0; placed.length = 0;
+    people.begin(focus, radius);
     const show = radius < 2600, RW = Math.min(radius * 1.15, 650), hidden = Math.min(radius * .9, 120);
     const walk$ = walkShare(w.t) * (w.weather.rain > .3 ? .6 : 1);
     const near = (b: Strip['box'], R: number) => Math.max(b[0] - focus.x, 0, focus.x - b[1]) ** 2 + Math.max(b[2] - focus.z, 0, focus.z - b[3]) ** 2 < R * R;
-    if (scan < 0 || clock - scan > .5) {
-      scan = clock;
+    const moved = (focus.x - scanX) ** 2 + (focus.z - scanZ) ** 2 > 16 ** 2 || Math.abs(scanRadius - radius) > 40;
+    if (scan < 0 || clock - scan > .5 || (dt === 0 && moved)) {
+      scan = clock; scanX = focus.x; scanZ = focus.z; scanRadius = radius;
       for (const strips of tiles.values()) for (const k of strips) {
         const on = show && near(k.box, RW);
         if (on && !k.active) populate(k);
-        if (!on) k.walkers = [];
+        if (!on && k.active) k.walkers = [];
         k.active = on;
       }
     }
@@ -104,12 +100,10 @@ export function boroughPeople(scene: T.Scene, w: WorldState, boroughAt: (x: numb
         if (!p.shown || (P.x - focus.x) ** 2 + (P.z - focus.z) ** 2 > RW * RW) continue;
         const cross = Math.sign(p.side) * (q < 2 * k.L + c ? -1 : 1) * (p.v < 0 ? -1 : 1);
         const angle = dir ? Math.atan2(P.dx * dir, P.dz * dir) : Math.atan2(-P.dz * cross, P.dx * cross);
-        bodies.put(P.x, P.y, P.z, angle, p.scale, p.body, p.scale, q * 1.25);
-        heads.put(P.x, P.y, P.z, angle, p.scale, p.skin, p.scale, q * 1.25);
-        placed.push(P.x, P.z);
+        people.put(p, P, angle, Math.abs(p.v) * clock);
       }
     }
-    bodies.flush(); heads.flush();
+    people.flush();
   }
   return {
     load, drop, draw,
@@ -130,10 +124,6 @@ export function boroughPeople(scene: T.Scene, w: WorldState, boroughAt: (x: numb
       }
       return out;
     },
-    /** whether a walker at (x, z) would bump into one of these pedestrians */
-    personAt(x: number, z: number) {
-      for (let i = 0; i < placed.length; i += 2) if ((placed[i] - x) ** 2 + (placed[i + 1] - z) ** 2 < .36) return true;
-      return false;
-    },
+    personAt: people.personAt,
   };
 }

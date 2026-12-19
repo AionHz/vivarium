@@ -96,10 +96,20 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   // on-screen stick to move, Shift to hurry, drag to look). Buildings and water stop you; the sim keeps running.
   const eye=new T.PerspectiveCamera(70,1,.25,3000);
   eye.rotation.order='YXZ';
+  const streetView=new T.Frustum(), clip=new T.Matrix4(), bounds=new T.Box3(), corner=new T.Vector3();
+  // The bounding spheres of Manhattan-wide instances reach well into Brooklyn. Test the actual
+  // static bounds as well, so street views there don't pay for every rooftop tank and shop sign.
+  const cityBatches=real ? scene.children.flatMap(mesh=>
+    mesh instanceof T.InstancedMesh && mesh.frustumCulled && mesh.instanceMatrix.usage===T.StaticDrawUsage
+      && mesh.boundingSphere && mesh.boundingSphere.radius>1500
+      ? [{mesh,box:new T.Box3().setFromObject(mesh).expandByScalar(150)}] : []) : [];
   const walk={on:false,x:0,z:0,yaw:0,pitch:0,mx:0,mz:0,run:false,fogNear:0,fogFar:0,zoom:1,settle:null as Drop|null};
-  const solid=(x:number,z:number)=>real ? real.solid(x,z)
-    || !!life?.carAt(x,z) || real.traffic.carAt(x,z) || real.walkers.personAt(x,z) // walk collisions
+  // Walk collisions use the last drawn positions of residents on either map and both NYC sidewalk crowds.
+  const personAt=(x:number,z:number,from?:Vec2)=>crowd.personAt(x,z,from)
+    || !!life?.personAt(x,z,from) || !!real?.walkers.personAt(x,z,from);
+  const obstacle=(x:number,z:number)=>real ? real.solid(x,z) || !!life?.carAt(x,z) || real.traffic.carAt(x,z)
     : x<minX || x>maxX || z<minZ || z>maxZ;
+  const solid=(x:number,z:number)=>personAt(x,z) || obstacle(x,z);
   const stick=document.createElement('div');
   stick.className='walk-stick'; stick.hidden=true; stick.innerHTML='<span></span>';
   stick.setAttribute('aria-label','Move: drag the stick');
@@ -141,7 +151,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   /** Street-level haze; at a waterfront the view opens up across the water to the far shore's skyline. */
   function outlook(wide:boolean) {
     haze.near=wide ? 2500 : 260; haze.far=wide ? 24000 : 1500;   // wide: a clear day across the harbour (St. George to the Battery is 8 km)
-    eye.far=wide ? 20000 : 3000; eye.updateProjectionMatrix();
+    eye.far=wide ? 20000 : haze.far; eye.updateProjectionMatrix();
   }
   function setWalk(on:boolean,to?:Drop) {
     if (on && walk.on && to) { walk.x=to.x; walk.z=to.z; walk.settle=to; return; }
@@ -197,12 +207,17 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
   function stroll(dt:number) {
     const speed=walk.run ? 7 : 2.4, s=Math.sin(walk.yaw), c=Math.cos(walk.yaw);
     const dx=(walk.mx*c+walk.mz*s)*speed*dt, dz=(-walk.mx*s+walk.mz*c)*speed*dt;
-    const R=.45, blocked=(x:number,z:number)=>solid(x+Math.sign(dx)*R,z) || solid(x,z+Math.sign(dz)*R);
+    // People use a combined body radius, so probe the centre even on diagonal steps.
+    const R=.45, blocked=(x:number,z:number)=>personAt(x,z,walk)
+      || obstacle(x+Math.sign(dx)*R,z) || obstacle(x,z+Math.sign(dz)*R);
     if (dx && !blocked(walk.x+dx,walk.z)) walk.x+=dx;
     if (dz && !blocked(walk.x,walk.z+dz)) walk.z+=dz;
     eye.position.set(walk.x,1.62,walk.z);
     eye.rotation.set(walk.pitch,walk.yaw,0);
     eye.updateMatrixWorld();
+    streetView.setFromProjectionMatrix(clip.multiplyMatrices(eye.projectionMatrix,eye.matrixWorldInverse));
+    bounds.makeEmpty().expandByPoint(eye.position);
+    for (let i=0;i<4;i++) bounds.expandByPoint(corner.set(i&1 ? 1 : -1,i&2 ? 1 : -1,1).unproject(eye));
   }
   const offset=new T.Vector3(), ray=new T.Raycaster(), pointer=new T.Vector2();
   let width=0,height=0,fit=1,portrait=false;
@@ -455,7 +470,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       const radius=walk.on ? 480 : 40+Math.hypot(width,height)/camera.zoom/(2*Math.cos(orbit.y));
       crowd.draw(alpha,walk.on ? .02 : 1/camera.zoom,renderer.getPixelRatio(),state.mode,state.topic,state.selected,state.follow && !walk.on,around,radius);
       vehicles.draw(alpha);
-      life?.draw(alpha,dt,around,radius); trains?.draw(dt,around,walk.on ? 1500 : radius);
+      life?.draw(alpha,dt,around,radius,walk.on ? streetView : undefined); trains?.draw(dt,around,walk.on ? 1500 : radius);
       real?.traffic.draw(dt,around,radius); real?.walkers.draw(dt,around,radius);   // the outer boroughs' streets, streamed with the tiles
       real?.view(around.x,around.z,walk.on ? 1500 : radius);
       if (walk.on) { /* the walker moves the view, not the map camera */ }
@@ -471,6 +486,7 @@ export function createScene(root:HTMLElement,w:WorldState,onPick:(s:Selection)=>
       hemi.intensity=hemiBase+burst*.5*dark;
       weather(w.weather,dt,around,walk.on ? 90 : Math.max(width,height)/camera.zoom,renderer.getPixelRatio());
       placeTags();
+      for (const {mesh,box} of cityBatches) mesh.visible=!walk.on || bounds.intersectsBox(box);
       renderer.render(scene,walk.on ? eye : camera);
     },
   };

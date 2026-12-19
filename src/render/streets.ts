@@ -1,8 +1,8 @@
 import * as T from 'three';
 import { minuteOfDay, dow, DAY } from '../sim/calendar.ts';
 import type { WorldState } from '../sim/types.ts';
-import { Crowd, vehiclePaint, walkingMaterial } from './actors.ts';
-import { busGeometry, carGeometry, ferryGeometry, personGeometry, truckGeometry } from './assets.ts';
+import { Crowd, vehiclePaint, sidewalkCrowd, type Walker } from './actors.ts';
+import { busGeometry, carGeometry, ferryGeometry, truckGeometry } from './assets.ts';
 
 // Street life on a real map: the traffic and sidewalk crowds of the whole city, drawn around wherever you look.
 // The simulation follows a few thousand residents in full detail; everyone else on the street is drawn here at
@@ -25,8 +25,6 @@ const AX = Math.sin(29 * Math.PI / 180), AZ = -Math.cos(29 * Math.PI / 180);   /
 const DRIVE = [.35, .25, .18, .15, .18, .3, .6, .85, .95, .95, .93, .93, .95, .95, 1, 1, 1, .98, .9, .8, .7, .62, .55, .45];
 const WALK = [.25, .15, .1, .08, .08, .1, .2, .45, .75, .8, .75, .8, 1, .95, .8, .8, .9, 1, .85, .75, .62, .52, .42, .32];
 const PAINT = [0xc5c9cc, 0x1b1d21, 0x262d36, 0x364c63, 0xb94740, 0x66776f, 0xe4e4e0, 0x8d949a, 0x1b1d21, 0xe9e9e6];
-const CLOTHES = [0x1d2026, 0x2b3240, 0x3a3f47, 0x5d6670, 0x8a7766, 0x6b2f2f, 0x2f4f6b, 0xc8c2b6, 0x46523f, 0x9b3b45, 0x1d2026, 0x374458];
-const SKIN = [0xf1c9a5, 0xe0ac7e, 0xc68863, 0x8d5a3b, 0x5c3a24, 0xf5d5bc];
 // Staten Island Ferry: Whitehall (Manhattan) to St. George, about 25 minutes, west of Governors Island
 const FERRY: [number, number][] = [[-2311, 6434], [-2293, 6562], [-2650, 6750], [-3800, 7900], [-5000, 9500], [-6300, 11300], [-7110, 12572], [-7233, 12626]];
 
@@ -56,7 +54,6 @@ const hourShare = (table: number[], t: number) => {
 
 export const trafficShare = (t: number) => hourShare(DRIVE, t);
 export const walkShare = (t: number) => hourShare(WALK, t);
-export { CLOTHES, SKIN };
 
 // Test exactly the visible instances. Local +Z is the vehicle's long axis. Ignore elevated decks.
 export function carFootprint(fleet: Crowd, x: number, z: number, length = 4.4) {
@@ -107,7 +104,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
     let lo = 0, hi = k.s.length - 1;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (k.s[m] <= s) lo = m; else hi = m; }
     const a = k.pts[lo], b = k.pts[hi], f = (s - k.s[lo]) / Math.max(1e-6, k.s[hi] - k.s[lo]);
-    const L = Math.hypot(b.x - a.x, b.z - a.z) || 1, dx = (b.x - a.x) / L, dz = (b.z - a.z) / L;
+    const L = k.s[hi] - k.s[lo] || 1, dx = (b.x - a.x) / L, dz = (b.z - a.z) / L;
     out.x = a.x + (b.x - a.x) * f - dz * side; out.z = a.z + (b.z - a.z) * f + dx * side; out.y = a.y + (b.y - a.y) * f;
     out.dx = dx; out.dz = dz;
     return out;
@@ -165,11 +162,10 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   lanes.forEach(l => { l.next = (entries.get(endOf(l, false)) ?? []).filter(j => lanes[j].way !== l.way); });
 
   // ---------------------------------------------------------------- meshes
+  const people = sidewalkCrowd(scene, w, 6000);
   const paint = vehiclePaint();
   const fleets = [new Crowd(scene, carGeometry(), 2000, paint), new Crowd(scene, carGeometry(true), 800, paint),
     new Crowd(scene, truckGeometry(false), 400, paint), new Crowd(scene, busGeometry(), 100, paint)];
-  const person = personGeometry(), walking = walkingMaterial();
-  const bodies = new Crowd(scene, person.body, 6000, walking), heads = new Crowd(scene, person.head, 6000, walking);
   const lights = new Crowd(scene, new T.BoxGeometry(.5, 1.3, .5).translate(0, 5.2, 0), 1500, new T.MeshBasicMaterial());
   const poles = new Crowd(scene, new T.CylinderGeometry(.09, .12, 5.2, 5).translate(0, 2.6, 0), 1500,
     new T.MeshLambertMaterial({ color: 0x3c4146 }));
@@ -212,7 +208,6 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   const SIGNAL = [0x3dff8f, 0xffc23d, 0xff4a3d];
 
   // ---------------------------------------------------------------- sidewalk crowds: walkers on every block within reach
-  type Walker = { s0: number; v: number; side: number; seen: number; body: number; skin: number; scale: number; shown?: boolean };
   const sidewalks = paths.map(k => ({ k, walkers: [] as Walker[], active: false,
     box: k.pts.reduce((b, p) => [Math.min(b[0], p.x), Math.max(b[1], p.x), Math.min(b[2], p.z), Math.max(b[3], p.z)], [Infinity, -Infinity, Infinity, -Infinity]) }));
   const PEAK_WALK = 1 / 2.4;                                    // walkers per metre of sidewalk, each side, Midtown at lunch
@@ -222,13 +217,20 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
       const h = hash(seed * 7.13 + j);
       return { s0: hash(seed + j * 1.37) * k.L * 2, v: (h < .5 ? -1 : 1) * (1.15 + hash(j * 3.1 + seed) * .45),
         side: path ? (hash(j * 5.7 + seed) - .5) * Math.max(1, k.width - 1) : (hash(j * 9.1 + seed) < .5 ? -1 : 1) * (k.width / 2 + 1.2 + hash(j * 2.3) * 1.6),
-        seen: hash(j * 11.3 + seed * 1.9), body: CLOTHES[Math.floor(hash(j * 13.7 + seed) * CLOTHES.length)],
-        skin: SKIN[Math.floor(hash(j * 17.9 + seed) * SKIN.length)], scale: .92 + hash(j * 19.3 + seed) * .16 };
+        seen: hash(j * 11.3 + seed * 1.9), seed: Math.floor(hash(j * 13.7 + seed) * 0x100000000) };
     });
   }
 
   // ---------------------------------------------------------------- traffic
-  let clock = 0, lastScan = -1, fx = 0, fz = 0, hidden = 120;
+  // An avenue can extend kilometres beyond the focus. Keep a full circle around the eye for collisions,
+  // then submit only street instances inside the camera frustum (with room for a bus or an umbrella).
+  const bounds = new T.Sphere(new T.Vector3(), 8);
+  function inView(frustum: T.Frustum, x: number, y: number, z: number) {
+    if ((x - fx) ** 2 + (z - fz) ** 2 < 24 * 24) return true;
+    bounds.center.set(x, y + 1, z);
+    return frustum.intersectsSphere(bounds);
+  }
+  let clock = 0, lastScan = -1, scanX = 0, scanZ = 0, scanRadius = 0, fx = 0, fz = 0, hidden = 120;
   /** far enough from the viewer that a car or walker can come or go without being seen popping in */
   const unseen = (x: number, z: number) => (x - fx) ** 2 + (z - fz) ** 2 > hidden * hidden;
   const near = (b: { minX: number; maxX: number; minZ: number; maxZ: number }, x: number, z: number, R: number) =>
@@ -300,6 +302,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
   }
 
   return {
+    personAt: people.personAt,
     carAt(x: number, z: number) {
       return fleets.some((f, i) => carFootprint(f, x, z, LEN[i])) ||
         parked.some((f, i) => carFootprint(f, x, z, i ? LEN[Kind.Truck] : LEN[Kind.Car]));
@@ -308,16 +311,19 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
     pick: () => null,
     headlights(d: number) { paint.emissiveIntensity = d * 2.4; },
     /** dt: real seconds (0 while paused); focus and radius: what the camera can see. */
-    draw(alpha: number, dt: number, focus: T.Vector3, radius: number) {
+    draw(alpha: number, dt: number, focus: T.Vector3, radius: number, view?: T.Frustum) {
       const t = w.t + alpha;
       clock += Math.min(.1, dt);
       fx = focus.x; fz = focus.z; hidden = Math.min(radius * .9, 120);
       const show = radius < 2600;
       const R = Math.min(radius * 1.15, 1100), RW = Math.min(radius * 1.15, 650);
+      const walkR = view ? 280 : RW; // a pedestrian is roughly three pixels high here at street level
       const drive$ = hourShare(DRIVE, t), walk$ = hourShare(WALK, t) * (w.weather.rain > .3 ? .6 : 1);
       // every half second: wake the lanes and sidewalks in view, put the rest to sleep
-      if (clock - lastScan > .5 || lastScan < 0) {
-        lastScan = clock;
+      // Paused time must not strand a walker on an empty block after a camera move.
+      const moved = (fx - scanX) ** 2 + (fz - scanZ) ** 2 > 16 ** 2 || Math.abs(scanRadius - radius) > 40;
+      if (clock - lastScan > .5 || lastScan < 0 || (dt === 0 && moved)) {
+        lastScan = clock; scanX = fx; scanZ = fz; scanRadius = radius;
         for (const lane of lanes) {
           const on = show && near(lane, focus.x, focus.z, R);
           if (on && !lane.active) {                              // arrive mid-flow at the block's density
@@ -329,23 +335,24 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
             }
             lane.cars.sort((a, b) => b.u - a.u);
           }
-          if (!on) lane.cars = [];
+          if (!on && lane.active) lane.cars = [];
           lane.active = on;
           if (on) balance(lane, drive$);
         }
         sidewalks.forEach((sw, i) => {
-          const on = show && near({ minX: sw.box[0], maxX: sw.box[1], minZ: sw.box[2], maxZ: sw.box[3] }, focus.x, focus.z, RW);
+          const on = show && near({ minX: sw.box[0], maxX: sw.box[1], minZ: sw.box[2], maxZ: sw.box[3] }, focus.x, focus.z, walkR + 24);
           if (on && !sw.active) populate(sw, i + 1);
-          if (!on) sw.walkers = [];
+          if (!on && sw.active) sw.walkers = [];
           sw.active = on;
         });
       }
-      for (const f of [...fleets, bodies, heads, lights, poles, ferry, ...parked]) f.mesh.count = 0;
+      for (const f of [...fleets, lights, poles, ferry, ...parked]) f.mesh.count = 0;
       if (show) roads.forEach((_, i) => {
         if (!curbOf[i] || !near(curbBox[i], focus.x, focus.z, RW)) return;
         const a = spaces(i);
         for (let j = 0; j < a.length; j += 6) {
           if ((a[j] - focus.x) ** 2 + (a[j + 2] - focus.z) ** 2 > RW * RW) continue;
+          if (view && !inView(view, a[j], a[j + 1], a[j + 2])) continue;
           parked[a[j + 4]].put(a[j], a[j + 1], a[j + 2], a[j + 3], 1, a[j + 4] ? 0xffffff : a[j + 5]);
         }
       });
@@ -358,6 +365,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
         for (const c of lane.cars) {
           if (c.u < -2 || c.u > lane.L + 2) continue;
           at(k, lane.dir > 0 ? c.u : k.L - c.u, lane.dir * c.lat, P);
+          if (view && !inView(view, P.x, P.y, P.z)) continue;
           fleets[c.kind].put(P.x, P.y, P.z, Math.atan2(P.dx * lane.dir, P.dz * lane.dir), 1, c.hex);
         }
         if (lane.curb) for (const st of lane.stops) {
@@ -366,32 +374,39 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
           lights.put(st.x, st.y, st.z, st.heading, 1, SIGNAL[signal(clock, st)]);
         }
       }
+      people.begin(focus, radius);
       // sidewalks: each walker keeps walking; whether they're out depends on the block and the hour
       for (const sw of sidewalks) {
         if (!sw.active) continue;
         const k = sw.k;
+        // Bound the reachable arc length from either end before searching a long avenue's segments.
+        const reach = walkR + k.width + 4, first = k.pts[0], last = k.pts[k.pts.length - 1];
+        const lo = Math.hypot(first.x - fx, first.z - fz) - reach;
+        const hi = k.L - Math.hypot(last.x - fx, last.z - fz) + reach;
         for (let j = 0; j < sw.walkers.length; j++) {
           const p = sw.walkers[j];
+          if (p.shown === false && p.seen >= walk$) continue;
           // up one side of the street, across at the crosswalk, back down the other side, across again (park
           // paths just turn round): nobody vanishes into the pavement at the end of the block
           const c = k.cls >= 4 ? 0 : 2 * Math.abs(p.side), loop = 2 * (k.L + c);
-          const q = ((p.s0 + Math.abs(p.v) * clock) % loop + loop) % loop;
+          const q = (p.s0 + Math.abs(p.v) * clock) % loop;
           let s = q, side = p.side, dir = 1;
           if (q >= k.L && q < k.L + c) { s = k.L; side = p.side * (1 - 2 * (q - k.L) / c); dir = 0; }
           else if (q >= k.L + c && q < 2 * k.L + c) { s = 2 * k.L + c - q; side = -p.side; dir = -1; }
           else if (q >= 2 * k.L + c) { s = 0; side = -p.side * (1 - 2 * (q - 2 * k.L - c) / c); dir = 0; }
           if (p.v < 0) { s = k.L - s; dir = -dir; }
+          if (s < lo || s > hi) continue;
           at(k, s, side, P);
+          if ((P.x - fx) ** 2 + (P.z - fz) ** 2 > walkR * walkR || (view && !inView(view, P.x, P.y, P.z))) continue;
           // whether they're out depends on the block and the hour; that only changes where you can't see it happen
-          const out = (.06 + .94 * input.activity(P.x, P.z)) * walk$ > p.seen;
-          if (p.shown === undefined || (out !== p.shown && unseen(P.x, P.z))) p.shown = out;
+          if (p.shown === undefined || unseen(P.x, P.z)) p.shown = (.06 + .94 * input.activity(P.x, P.z)) * walk$ > p.seen;
           if (!p.shown) continue;
           const cross = Math.sign(p.side) * (q < 2 * k.L + c ? -1 : 1) * (p.v < 0 ? -1 : 1);
-          const angle = dir ? Math.atan2(P.dx * dir, P.dz * dir) : Math.atan2(-P.dz * cross, P.dx * cross), sc = p.scale;
-          bodies.put(P.x, P.y, P.z, angle, sc, p.body, sc, q * 1.25);
-          heads.put(P.x, P.y, P.z, angle, sc, p.skin, sc, q * 1.25);
+          const angle = dir ? Math.atan2(P.dx * dir, P.dz * dir) : Math.atan2(-P.dz * cross, P.dx * cross);
+          people.put(p, P, angle, Math.abs(p.v) * clock);
         }
       }
+      people.flush();
       // Staten Island Ferry: every 30 minutes each way (every 15 at rush hour), 25 minutes across
       const m = (t % DAY + DAY) % DAY, rush = (m > 6.5 * 60 && m < 9.5 * 60) || (m > 16 * 60 && m < 19.5 * 60);
       const every = rush ? 15 : 30;
@@ -405,7 +420,7 @@ export function streetLife(scene: T.Scene, w: WorldState, input: StreetInput) {
         const g = (want - seg[i - 1]) / (seg[i] - seg[i - 1]), a = path[i - 1], b = path[i];
         ferry.put(a[0] + (b[0] - a[0]) * g, -1.6, a[1] + (b[1] - a[1]) * g, Math.atan2(b[0] - a[0], b[1] - a[1]), 1, 0xffffff);
       }
-      for (const f of [...fleets, bodies, heads, lights, poles, ferry, ...parked]) f.flush();
+      for (const f of [...fleets, lights, poles, ferry, ...parked]) f.flush();
     },
   };
 }
