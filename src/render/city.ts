@@ -1396,26 +1396,41 @@ export function city(scene: T.Scene, w: WorldState, map: CityMap) {
   if (map.shops?.length) scene.add(signMesh(map.shops));
 
   // ---------------------------------------------------------------- Liberty Island
-  // The map has the star fort and pedestal (top 46.9 m) but not the statue: a simple robed figure in verdigris copper,
-  // torch raised, facing the harbour entrance (south-east), torch flame at about 93 m like the real one. Lit at night.
+  // The tiled map contains the pedestal tiers but drops Fort Wood's outline. Restore
+  // its eleven points from OSM w32965412, relative to the centre of w229651145.
+  const star = new T.Shape([
+    [-39.7,3.5],[-48.4,-10.3],[-33.9,-18.6],[-36.4,-32.9],[-25,-30.5],[-20.2,-33.8],
+    [-18.3,-45.4],[-5.3,-37.8],[8.8,-46.8],[17.4,-32.9],[31.1,-35.2],[28.5,-19.7],
+    [44.4,-17.1],[37,-3.5],[48,12.8],[33,18.6],[28,44.1],[2.2,38.4],[-9.9,49.8],
+    [-20.4,33.6],[-35.5,35.4],[-31.9,20.1],[-48,16.2],
+  ].map(([x,z]) => new T.Vector2(x,-z)));
+  const fort = new T.Mesh(new T.ExtrudeGeometry(star, { depth: 10, bevelEnabled: false }).rotateX(-Math.PI/2),
+    new T.MeshLambertMaterial({ color: 0xa29382 }));
+  fort.position.set(-4977.75, 0, 7633.25);
+  fort.castShadow = fort.receiveShadow = true;
+  scene.add(fort);
+
+  // NPS measurements, in metres above the 46.9 m pedestal. Local +Z faces
+  // the harbour, so the torch is in her right hand (local -X).
   const copper = new T.MeshLambertMaterial({ color: 0x7fae9c }), flame = new T.MeshLambertMaterial({ color: 0xe0a640, emissive: 0xffb347, emissiveIntensity: .2 });
   const statue = new T.Group();
   const part = (geo: T.BufferGeometry, x: number, y: number, z: number, mat: T.Material = copper, rz = 0, rx = 0) => {
     const m = new T.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); m.castShadow = m.receiveShadow = true; statue.add(m);
   };
-  part(new T.CylinderGeometry(3.1, 4.6, 27, 9), 0, 13.5, 0);                              // robe
-  part(new T.CylinderGeometry(2.6, 3.4, 6, 9), 0, 30, 0);                                  // shoulders
-  part(new T.SphereGeometry(2.2, 10, 8), 0, 35.2, .3);                                     // head
-  for (let k = 0; k < 7; k++) {                                                            // the crown's seven rays
-    const a = (k - 3) * .38, ray = new T.ConeGeometry(.35, 3.6, 4).translate(0, 1.8, 0);
-    const m = new T.Mesh(ray, copper); m.position.set(Math.sin(a) * 1.9, 36.4, Math.cos(a) * 1.9 + .3);
+  part(new T.CylinderGeometry(5.335, 6.5, 21, 12).scale(1,1,.82), 0, 10.5, 0);
+  part(new T.CylinderGeometry(4.5, 5.335, 8, 12).scale(1,1,.82), 0, 25, 0);
+  part(new T.SphereGeometry(1, 12, 8).scale(1.525,2.63,1.85), 0, 31.23, .3);
+  for (let k = 0; k < 7; k++) {
+    const a = (k - 3) * .49, ray = new T.ConeGeometry(.35, 3.6, 4).translate(0, 1.8, 0);
+    const m = new T.Mesh(ray, copper); m.position.set(Math.sin(a) * 1.23, 32.5, Math.cos(a) * 1.46 + .3);
     m.rotation.set(Math.cos(a) * 1.15, 0, -Math.sin(a) * 1.15); statue.add(m);
   }
-  part(new T.CylinderGeometry(.8, 1.1, 14, 6), 3.6, 38, -.4, copper, -.16);               // raised right arm
-  part(new T.CylinderGeometry(1.1, .7, 2.4, 6), 4.75, 45.6, -.4);                          // torch
-  part(new T.ConeGeometry(1.1, 2.8, 7), 4.75, 48.2, -.4, flame);                           // flame
-  part(new T.BoxGeometry(1.4, 7, 4.4), -3.6, 26.5, .8, copper, .15, -.2);                 // tablet in the left arm
-  statue.position.set(-4978, 46.9, 7633); statue.rotation.y = Math.PI / 4;
+  part(new T.CylinderGeometry(1.05, 1.83, 12.8, 8), -5, 33.6, .8, copper, .18);
+  part(new T.CylinderGeometry(1.75, .85, 3.5, 8), -6.15, 41.5, .8);
+  part(new T.ConeGeometry(1.25, 2.8, 7), -6.15, 44.65, .8, flame);
+  part(new T.BoxGeometry(.61, 7.19, 4.14), 4.6, 23.4, 2.55, copper, -.24, -.2);
+  part(new T.CylinderGeometry(1.2, 1.45, 6.2, 8), 4.65, 21.3, 1.45, copper, -.13, 1.19);
+  statue.position.set(-4977.75, 46.9, 7633.25); statue.rotation.y = .578;
   scene.add(statue);
   const sights = landmarks(scene);
 

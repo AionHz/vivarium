@@ -64,7 +64,9 @@ export function replacesLandmark(b: number[], height: number) {
   const x = (b[0] + b[1]) / 2, z = (b[2] + b[3]) / 2;
   if (z > 20000) return (Math.abs(x - 93) < 1 && Math.abs(z - 20544) < 1) ||
     (Math.abs(x - 190) < 1 && Math.abs(z - 20534) < 1) || (Math.abs(x - 661) < 1 && Math.abs(z - 20318) < 1) ||
-    (Math.abs(x - 536) < 1 && Math.abs(z - 20429) < 1) || (Math.abs(x - 308) < 1 && Math.abs(z - 20521) < 1);
+    (Math.abs(x - 507) < 1 && Math.abs(z - 20477.5) < 1) ||
+    (Math.abs(x - 519) < 1 && Math.abs(z - 20481) < 1) || (Math.abs(x - 522.5) < 1 && Math.abs(z - 20468.5) < 1) ||
+    (Math.abs(x - 281) < 1 && Math.abs(z - 20520) < 1) || (Math.abs(x - 536) < 1 && Math.abs(z - 20429) < 1);
   if (z > 12000) return (Math.abs(x + 7369) < 1 && Math.abs(z - 12636) < 1) ||
     (Math.abs(x + 7633) < 1 && Math.abs(z - 12833) < 1);
   if (x < -2367 || x > -2058 || z < 5515 || z > 6386) return false;
@@ -75,22 +77,37 @@ export function replacesLandmark(b: number[], height: number) {
 }
 
 type Animate = (dt: number) => void;
+// OSM maps site boundaries, not track centrelines. These splines fit the surveyed envelopes.
+// Local +Z runs toward the beach. Heights are rail levels, excluding signs and trains.
+const cyclone: Point[] = [
+  [-2,2,-46], [-2,2,-70], [-1,2,-77], [4,2,-80], [9.4,2,-75],
+  [9.4,2,-65], [9.4,4,-57], [9.4,21,-20], [9.4,22.86,-13], [9.4,21,-9],
+  [9.4,5,1], [9.4,1.6,9], [9.4,4,18], [9.4,19,58], [9.4,20,72],
+  [6.7,20,79], [0,19.5,82], [-6.7,19,79], [-9.4,18.5,72], [-9.4,16,60],
+  [-9.4,2,21], [-9.4,3,6], [-9.4,20,-56], [-9.4,21.3,-68],
+  [-7,21,-74], [-2,20,-76], [3.5,19.5,-74], [5.7,19,-68],
+  [5.7,3,-16.7], [5.7,2,-10.2], [5.7,12,8.5], [5.7,3,26.4], [5.7,12,42.7],
+  [4,13,46.9], [0,13,48.5], [-4,12,46.9], [-5.7,11,42.7], [-5.7,2,25.7],
+  [-5.7,10,7.1], [-5.7,2,-8.3], [-5.7,7,-18.6], [-5.7,4,-27.0], [-5.7,10,-35.9],
+  [-2,10,-39.1], [2,9,-35.9], [2,2,-21.9], [2,6,-12.9], [2,2,-3.2], [2,7,7.1],
+  [2,3,17.8], [2,6,29.9], [0,6,32.8], [-2,5,29.9], [-2,2,17.1], [-2,4,7.8], [-2,2,0.0],
+];
+
+// Spinning mouse, w631706787. High switchbacks over a second, undulating circuit.
+function mouseTrack(): Point[] {
+  const path: Point[] = [[-8,1,-14],[-8,2,-18],[-1,3,-19],[5,3.5,-19],[7.9,4,-16],[7.9,13,16],[6,13,19]];
+  for (let i = 0; i < 10; i++) {
+    const s = i % 2 ? 1 : -1, z = 19 - i * 3.6, h = 13 - i * .34;
+    path.push([s*3,h,z],[s*5.9,h-.1,z-1.8],[s*3,h-.3,z-3.6]);
+  }
+  path.push([0,9.6,-17],[-5,9,-16],[-8,8,-12],[-8,3,11],[-7,7,17],[-3,7,19],
+    [4,7,18],[6,6,14],[6,2,-9],[4,6,-15],[0,6,-17],[-4,6,-14],
+    [-4,2,10],[0,5,15],[3,4,12],[3,1,-8],[0,3,-12],[-1,2,-8],[-1,1,12],[-4,1,16],[-8,1,12]);
+  return path;
+}
 function coaster(parent: T.Group, family = false): Animate {
   const kit = new Kit(), rail = family ? aqua : 0x9e2227, timber = family ? 0x384d70 : chalk;
-  // OSM w405891521 (40.574499,-73.977717), 24 x 169 m, long axis 5.3° west of south.
-  // The loading platform is at the Surf Avenue end. The second run folds inside the first.
-  const path: Point[] = family ? [
-    [6, 1, -12], [6, 5, 5], [6, 5, 14], [1, 4, 18], [-5, 2, 15], [-6, 1, 8], [-3, 3, 0],
-    [-6, 1, -12], [-4, 1, -17], [2, 1, -18],
-  ] : [
-    [8, 2, -64], [8, 2, -43], [8, 4, -35], [8, 25, 5], [8, 26, 10], [8, 24, 14],
-    [8, 6, 25], [8, 3, 32], [8, 6, 41], [8, 17, 61], [7, 18, 70], [0, 17, 77],
-    [-7, 16, 72], [-8, 14, 63], [-8, 3, 40], [-8, 12, 18], [-8, 2, -5], [-8, 10, -28],
-    [-8, 6, -48], [-8, 12, -66], [-3, 13, -72], [3, 12, -66], [3, 4, -45],
-    [2, 9, -22], [2, 3, 2], [3, 10, 25], [3, 6, 43], [4, 9, 54], [0, 9, 60],
-    [-4, 8, 54], [-3, 3, 35], [-2, 7, 13], [-3, 2, -12], [-3, 6, -35],
-    [-3, 3, -57], [-3, 2, -72], [2, 2, -79], [8, 2, -74],
-  ];
+  const path = family ? mouseTrack() : cyclone;
   const track = new T.CatmullRomCurve3(path.map(p => new T.Vector3(...p)), true);
   track.arcLengthDivisions = path.length * 30;
   const length = track.getLength(), n = Math.ceil(length / (family ? 1 : 1.45));
@@ -120,31 +137,38 @@ function coaster(parent: T.Group, family = false): Animate {
     }
   }
   if (!family) {
-    kit.box(0x97744f, 6.2, .88, -56, 3.1, 1.76, 26);
-    kit.box(red, 7.9, 6.2, -56, 5.7, .48, 27);
-    for (const x of [5.18, 10.62]) kit.box(ivory, x, 5.9, -56, .24, .48, 27);
-    for (const x of [5.45, 10]) for (let z = -68; z <= -44; z += 6) kit.box(chalk, x, 3.2, z, .34, 6, .34);
+    // Surf Avenue loading shed w248496353. Three four-row cars depart northbound.
+    kit.box(0x97744f, 1, .88, -56, 9, 1.76, 27);
+    kit.box(red, .5, 6.16, -56, 12.5, .48, 30);
+    for (const x of [-5.5, 6.5]) {
+      kit.box(ivory, x, 5.9, -56, .24, .48, 30);
+      for (let z = -70; z <= -42; z += 7) kit.box(chalk, x, 3.2, z, .34, 6, .34);
+    }
+    // The top of the unlettered safety panel is 85 ft above grade, 10 ft above the rail.
+    for (const x of [8.2, 10.6]) kit.box(chalk, x, 24.1, -13, .12, 3.4, .12);
+    kit.box(red, 9.4, 25.55, -13, 2.55, .72, .2);
   }
   kit.mount(parent);
   // Uniform arc-length spacing keeps the couplers together on drops. +Z follows the rail.
   const car = new Kit();
-  car.box(family ? gold : red, 0, .58, 0, 1.8, .8, 2.37);
-  car.box(ivory, 0, .66, 0, 1.84, .16, 2.41);
-  car.box(iron, 0, 1.1, -.78, 1.56, .69, .33);
-  for (const s of sides) car.box(iron, s * .77, .19, 0, .28, .34, 2.22);
+  const carLength = family ? 2.37 : 4.7;
+  car.box(family ? gold : red, 0, .58, 0, 1.8, .8, carLength);
+  car.box(ivory, 0, .66, 0, 1.84, .16, carLength + .04);
+  for (const z of family ? [-.78] : [-1.9, -.8, .3, 1.4]) car.box(iron, 0, 1.1, z, 1.56, .69, .33);
+  for (const s of sides) car.box(iron, s * .77, .19, 0, .28, .34, carLength - .15);
   const template = new T.Group(); car.mount(template);
-  const cars = Array.from({ length: family ? 3 : 6 }, () => {
+  const cars = Array.from({ length: family ? 1 : 3 }, () => {
     const g = template.clone(); parent.add(g); return g;
   });
   let distance = family ? 7 : 105;
   return dt => {
     const h = track.getPointAt(distance / length).y;
-    const gravity = Math.sqrt(24 + 18 * Math.max(0, 26 - h));
+    const gravity = Math.sqrt(24 + 18 * Math.max(0, 22.86 - h));
     const brakes = T.MathUtils.smoothstep(length - distance, 16, 56);
-    const speed = family ? 5 : distance < 84 ? 4 : 4 + brakes * (gravity - 4);
+    const speed = family ? 5 : distance < 94 ? 4 : 4 + brakes * (gravity - 4);
     distance = (distance + speed * dt) % length;
     cars.forEach((g, i) => {
-      const t = ((distance + length - i * 2.63) % length) / length;
+      const t = ((distance + length - i * (carLength + .26)) % length) / length;
       const dir = track.getTangentAt(t);
       g.position.copy(track.getPointAt(t));
       g.rotation.set(-Math.asin(dir.y), Math.atan2(dir.x, dir.z), 0, 'YXZ');
@@ -152,12 +176,61 @@ function coaster(parent: T.Group, family = false): Animate {
   };
 }
 
+// The long narrow orange coaster, w405891528. Station w405891529 is on the west
+// return leg. The east leg heads north up the vertical lift and through a 30 m loop.
+function thunderbolt(parent: T.Group) {
+  const k = new Kit(), orange = 0xf77022;
+  const path: Point[] = [
+    [-3.8,2,110],[-3.8,2,122],[0,2,126],[3.8,2,122],[3.8,2,116],
+    [3.8,6,110],[3.8,30,110],[3.8,34,108],[3.8,35,105],[3.8,34,102],
+    [3.8,29,100],[3.8,12,100],[3.8,5,96],[3.8,2,87],[3.8,2,75],
+    [3.8,4,67],[3.8,12,61],[3.8,24,63],[3.6,29,68],[3,30,72],
+    [2,29,76],[1,24,81],[.6,12,83],[.6,4,77],[.6,2,66],
+    [1,2,58],[3,6,48],[4,22,27],[4,25,18],[3,21,9],[2,4,-12],
+    [3,3,-20],[4,13,-45],[1,16,-55],[3,11,-65],[4,3,-81],
+    [4,4,-95],[4,15,-113],[2,21,-123],[-2,22,-126],[-4,20,-124],
+    [-4,12,-119],[-4,4,-112],[-4,2,-106],[-4,10,-84],[-4,2,-60],
+    [-4,7,-39],[-4,2,-20],[-4,3,-12],[-2,7,0],[-5,8,7],[-4,4,17],
+    [-4,2,28],[-4,6,48],[-4,2,68],[-3.8,2,94],
+  ];
+  const track = new T.CatmullRomCurve3(path.map(p => new T.Vector3(...p)), true);
+  track.arcLengthDivisions = 1800;
+  const n = Math.ceil(track.getLength() / 1.3);
+  // The loop stays in the vertical plane. Roll the cross ties with the two twists.
+  const frames = Array.from({ length: n }, (_, i) => {
+    const t = track.getUtoTmapping(i / n, 0), p = track.getPoint(t), u = t * path.length;
+    const tangent = track.getTangent(t);
+    const right = new T.Vector3(1, 0, 0).applyAxisAngle(up, Math.PI *
+      (T.MathUtils.smoothstep(u, 37, 41) - T.MathUtils.smoothstep(u, 1, 3)));
+    right.addScaledVector(tangent, -right.dot(tangent)).normalize().applyAxisAngle(tangent, tau *
+      (T.MathUtils.smoothstep(u, 27, 29) + T.MathUtils.smoothstep(u, 48, 51)));
+    return (s: number): Point => [p.x + s * right.x, p.y + s * right.y, p.z + s * right.z];
+  });
+  frames.forEach((at, i) => {
+    const next = frames[(i + 1) % n];
+    for (const s of sides) k.beam(orange, at(.68 * s), next(.68 * s), .24);
+    k.beam(orange, at(-.83), at(.83), .24);
+    if (i % 5 === 0) k.light(gold, ...at(0), .26);
+  });
+  // Place bents at the outside of the track, clear of the loop and vertical drop.
+  for (const i of [5,7,9,11,14,17,21,24,26,27,28,29,31,32,33,34,36,37,38,40,42,44,46,49,51,54]) {
+    const [x,y,z] = path[i], foot = Math.sign(x) * 6.5;
+    k.beam(chalk, [foot,0,z], [foot,y,z], .58);
+    k.beam(chalk, [foot,y,z], [x,y,z], .5);
+    k.beam(chalk, [foot,0,z + (z < 0 ? 4 : -4)], [foot,y * .78,z], .4);
+  }
+  k.box(iron, -3.8, .87, 110, 7.3, 1.74, 15);
+  k.box(orange, -3.8, 6, 110, 7.3, .4, 15);
+  for (const s of sides) for (const t of sides) k.box(chalk, -3.8 + s * 3.3, 3, 110 + t * 7, .32, 6, .32);
+  k.mount(parent);
+}
+
 function wheel(parent: T.Group): Animate {
   // OSM n4080306783 (40.574041,-73.979145). Eight rim cars and sixteen on sliding tracks.
-  const frame = new Kit(), hub = group(parent, 0, 24, 0), rotor = group(hub, 0, 0, 0), steel = new Kit();
+  const frame = new Kit(), hub = group(parent, 0, 24.43, 0), rotor = group(hub, 0, 0, 0), steel = new Kit();
   for (const s of sides) {
     for (const t of sides) {
-      frame.beam(0x13738d, [13 * t, 0, s * 5], [0, 24, s * 3.8], 1);
+      frame.beam(0x13738d, [13 * t, 0, s * 5], [0, 24.43, s * 3.8], 1);
       frame.beam(chalk, [8 * t, 9, s * 4.55], [0, 4, s * 4.8], .44);
     }
     frame.beam(blue, [-13, 1, s * 5], [13, 1, s * 5], .8);
@@ -177,7 +250,7 @@ function wheel(parent: T.Group): Animate {
       steel.light(gold, ...p(i, 11), .37);
     }
   }
-  frame.beam(red, [0, 24, -5], [0, 24, 5], 2.5);
+  frame.beam(red, [0, 24.43, -5], [0, 24.43, 5], 2.5);
   frame.mount(parent); steel.mount(rotor);
   // Composite hanging cabins share one dynamic instance buffer, independent of the rotating frame.
   const cabins = new T.InstancedMesh(cube, stone, 24 * 4), matrix = new T.Matrix4(), colour = new T.Color();
@@ -205,7 +278,7 @@ function parachute(parent: T.Group) {
   // OSM w248474742 (40.572977,-73.984396). The observation crown is wider than the splayed foot.
   const k = new Kit(), rust = 0xc63225;
   const p = (i: number, r: number, h: number): Point => [cos(i * tau / 12) * r, h, sin(i * tau / 12) * r];
-  const tiers = [[9, 0], [7, 8], [5.2, 16], [4, 24], [3.7, 32], [3.7, 40], [3.7, 48], [3.7, 56], [4, 64], [9, 70], [15, 74], [15, 76]];
+  const tiers = [[8.5, 0], [7, 8], [5.2, 16], [4, 24], [3.7, 32], [3.7, 40], [3.7, 48], [3.7, 56], [4, 64], [9, 70], [13.72, 74], [13.72, 76]];
   for (let i = 0; i < 12; i++) {
     tiers.forEach(([r, y], j) => {
       k.beam(rust, p(i, r, y), p(i + 1, r, y), .36);
@@ -215,9 +288,9 @@ function parachute(parent: T.Group) {
       k.beam(rust, p(i, R, Y), p(i, r, y), .46);
       for (const s of sides) k.beam(rust, p(i, R, Y), p(i + s, r, y), .19);
     });
-    k.beam(rust, p(i, 15, 76), [0, 76, 0], .23);
-    k.beam(iron, p(i, 14.8, 74), p(i, 14.8, 70), .09);
-    k.light(gold, ...p(i, 14.8, 70), .52);
+    k.beam(rust, p(i, 13.72, 76), [0, 76, 0], .23);
+    k.beam(iron, p(i, 13.6, 74), p(i, 13.6, 70), .09);
+    k.light(gold, ...p(i, 13.6, 70), .52);
   }
   k.drum(0x8e2b26, 0, 74.8, 0, 4, 2);
   k.mount(parent);
@@ -226,27 +299,16 @@ function parachute(parent: T.Group) {
 function midway(scene: T.Scene): Animate {
   // OSM w355344544 swing carousel (40.574348,-73.978510).
   const swing = group(scene, 589.4, 0, 20391.6), chairs = new Kit();
-  chairs.drum(blue, 0, 7, 0, 1.05, 14);
-  chairs.drum(red, 0, 14, 0, 6.2, 1.3);
-  chairs.drum(gold, 0, 16, 0, 6.3, 3, true);
+  chairs.drum(blue, 0, 15, 0, 1.05, 30);
+  chairs.drum(red, 0, 27, 0, 6.2, 1.3);
+  chairs.drum(gold, 0, 29, 0, 6.3, 3, true);
   for (let i = 0; i < 16; i++) {
     const a = i * tau / 16, c = colours[i % 6];
-    chairs.beam(iron, [6 * cos(a), 14, 6 * sin(a)], [10 * cos(a), 6, 10 * sin(a)], .095);
-    chairs.box(c, 10 * cos(a), 5.8, 10 * sin(a), 1.3, .85, 1.2, 0, -a);
-    chairs.light(ivory, 6.2 * cos(a), 14, 6.2 * sin(a), .48);
+    chairs.beam(iron, [6 * cos(a), 27, 6 * sin(a)], [11.9 * cos(a), 19, 11.9 * sin(a)], .095);
+    chairs.box(c, 11.9 * cos(a), 18.8, 11.9 * sin(a), 1.3, .85, 1.2, 0, -a);
+    chairs.light(ivory, 6.2 * cos(a), 27, 6.2 * sin(a), .48);
   }
   chairs.mount(swing);
-  // W 15th & boardwalk. OSM w1483353317 canopy (40.573181,-73.981846), beside n8816101418.
-  const drop = group(scene, 308, 0, 20521), lift = group(drop, 0, 0, 0), tower = new Kit(), seats = new Kit();
-  tower.drum(blue, 0, 20, 0, 1.48, 40);
-  tower.drum(gold, 0, 40.5, 0, 2.35, 2.4);
-  seats.drum(red, 0, 0, 0, 4, 1.1);
-  for (let i = 0; i < 12; i++) {
-    const a = i * tau / 12;
-    tower.light(i % 2 ? blue : aqua, 1.48 * cos(a), 20, 1.48 * sin(a), .24, 39, .24);
-    seats.box(gold, 3.6 * cos(a), .9, 3.6 * sin(a), .98, 1.3, 1.25, 0, -a);
-  }
-  tower.mount(drop); seats.mount(lift);
   // OSM w230062419 (40.573067,-73.983242), open pavilion and little painted mounts.
   const pavilion = group(scene, 190.4, 0, 20533.8), horses = group(pavilion, 0, 0, 0), roof = new Kit(), ring = new Kit();
   roof.drum(red, 0, 9.4, 0, 15, 6, true);
@@ -264,12 +326,115 @@ function midway(scene: T.Scene): Animate {
     ring.box(ivory, x - .83 * sin(a), 2.7, z + .83 * cos(a), .65, 1, .7, 0, -a);
   }
   roof.mount(pavilion); ring.mount(horses);
-  let t = 0;
   return dt => {
-    t = (t + dt) % 18;
-    lift.position.y = 2 + 32 * (t < 11 ? T.MathUtils.smoothstep(t, 0, 10) : 1 - T.MathUtils.smoothstep(t, 11, 13.7));
     swing.rotation.y += dt * .87; horses.rotation.y += dt * .33;
   };
+}
+
+// Smaller midway rides share the boardwalk's static batches. OSM node-only sites
+// use manufacturer envelopes or conservative clearances (see docs/scale.md).
+function fairground(k: Kit) {
+  // Two compact coasters. The larger one stacks three circuits in a 31 x 12 m lot.
+  for (const [x,z,rx,rz,h,laps] of [[563,20440.2,4.5,14,9,3],[541,20456.5,9,4,3.8,1]]) {
+    const n = laps * 64;
+    const rail = (i: number, offset: number): Point => {
+      const a = tau*i/64, t = i/n, u = (rx+offset)*cos(a), v = (rz+offset)*sin(a);
+      const y = t < .25 ? 4*t : (1-t)/.75 * (.86 + .14*cos(2*a - laps*Math.PI));
+      return [x + u - .09*v, 1 + (h-1)*y, z + v + .09*u];
+    };
+    for (let i = 0; i < n; i++) {
+      for (const s of sides) k.beam(laps > 1 ? red : aqua, rail(i,.58*s), rail(i+1,.58*s), .19);
+      if (i % 3 === 0) k.beam(gold, rail(i,-.8), rail(i,.8), .18);
+      if (i % 4 === 0) {
+        const [a,b,c] = rail(i,.76);
+        k.beam(blue, [a,0,c], [a,b,c], .19);
+      }
+    }
+  }
+  // Swinging ships and a rocking tug. Long axes follow the paths between rides.
+  for (const [x,z,l,w,h] of [[610.5,20437.1,19,8,14],[595.6,20461.8,14,6,9],[609.7,20466.3,14.7,7.55,5.3]]) {
+    for (const s of sides) {
+      for (const t of sides) k.beam(blue, [x+s*w/2,0,z+t*l*.38], [x+s*w*.24,h,z], .35);
+      k.beam(iron, [x,h,z], [x,2,z+s*l*.33], .24);
+      k.box(gold, x, 2.1, z+s*l*.32, w*.47, 1.4, l*.32, -.42*s);
+    }
+    k.beam(red, [x-w*.3,h,z], [x+w*.3,h,z], .42);
+    k.box(red, x, 1.35, z, w*.52, 1.55, l*.6);
+  }
+  // Suspended wheel beside the canopy, n8816101418.
+  for (const s of sides) k.beam(blue, [329+s*7,0,20515], [329,10.5,20519], .92);
+  for (let i = 0; i < 24; i++) {
+    const a = tau*i/24, x = 329 + 9.4*cos(a), y = 10.5 + 9.4*sin(a);
+    k.beam(aqua, [329,10.5,20519], [x,y,20519], .28);
+    k.box(i % 2 ? red : gold, x, y, 20519, 1.4, 1.25, 1.5, 0, 0, a);
+    k.light(ivory, x, y, 20519.8, .35);
+  }
+  // Site centre, diameter, height and number of arms. The last three replace
+  // generic ten-metre building extrusions of round children's rides.
+  for (const [x,z,d,h,n] of [
+    [573.3,20483.8,14,7.4,8],[571.7,20458.3,10,3,6],[609.3,20452.4,9.4,5.6,6],
+    [595,20414.6,14,6,8],[586.4,20433.3,8.1,6,8],[511.8,20503.8,7,3,6],
+    [530.4,20494,9.4,5.2,6],[530.9,20480.7,9,3.2,6],[546.2,20473.1,13.5,4,7],
+    [510.3,20445.7,10,3,6],[525.5,20443.4,9,4,6],[516.2,20457.2,9,3,6],
+    [544,20362.8,15,5,10],[507.5,20477.7,9.5,3,6],[518.6,20481.5,9.5,4.2,6],[522.6,20468.5,11.3,5,8],
+  ]) {
+    k.drum(blue, x, .24, z, d/2, .45);
+    k.drum(iron, x, h*.4, z, .6, h*.8);
+    k.drum(gold, x, h*.87, z, d*.19, h*.26, true);
+    for (let i = 0; i < n; i++) {
+      const a = i*tau/n, u = x+(d/2-.95)*cos(a), v = z+(d/2-.95)*sin(a);
+      const y = h*(i % 2 ? .32 : .44), c = colours[i%6];
+      k.beam(ivory, [x,h*.68,z], [u,y,v], .14);
+      k.box(c, u, y, v, 1.35, .84, 1.65, 0, -a);
+      if (h > 5) {
+        k.beam(iron, [u,y,v], [u,y+1.5,v], .09);
+        k.drum(c, u, y+1.5, v, .89, .73, true);
+      }
+    }
+  }
+}
+
+// Surveyed outlines that the streamed tiles omit or flatten. Keep the deck close to
+// grade like the boardwalk so the ground-level camera can still see over the rails.
+function paving(scene: T.Scene, ring: [number, number][], y: number, colour: number) {
+  const shape = new T.Shape(ring.map(([x,z]) => new T.Vector2(x, -z)));
+  const mesh = new T.Mesh(new T.ShapeGeometry(shape).rotateX(-Math.PI / 2), new T.MeshLambertMaterial({ color: colour }));
+  mesh.receiveShadow = true; mesh.position.y = y; scene.add(mesh);
+}
+
+function waterfront(scene: T.Scene, k: Kit) {
+  // Steeplechase Pier, w671962063, including the fishing platforms and the crosspiece.
+  const deck: [number, number][] = [
+    [122.5,20589],[141,20702.2],[144,20701.7],[156.1,20773.2],[150,20774.2],
+    [153.5,20797.3],[159.8,20796.4],[169.5,20856.7],[140.1,20861.6],[141,20868.8],
+    [170.6,20863.8],[180.7,20923.9],[188.1,20922.6],[177.5,20863.3],[207.2,20858.2],
+    [205.8,20851.1],[176.1,20856.3],[132.2,20587.5],
+  ];
+  paving(scene, deck, .25, 0xb2a18e);
+  for (let i = 1; i < deck.length; i++) {
+    const [x,z] = deck[i-1], [X,Z] = deck[i], length = Math.hypot(X-x, Z-z);
+    k.beam(0x93897d, [x,-.03,z], [X,-.03,Z], .53);
+    for (const y of [.8,1.35]) k.beam(iron, [x,y,z], [X,y,Z], .1);
+    const n = Math.ceil(length / 3);
+    for (let j = 0; j < n; j++) {
+      const a = x+(X-x)*j/n, b = z+(Z-z)*j/n;
+      k.box(iron, a, .8, b, .11, 1.1, .11);
+      if (j % 3 === 0) k.box(0x887f74, a, -1.9, b, .45, 3.8, .45);
+    }
+  }
+  // Ballpark. Retain the mapped L-shaped grandstand, trace the pitch (w266063816).
+  paving(scene, [[105,20467],[102,20444],[79,20375],[80,20365],[87,20356],[97,20351],
+    [192,20356],[203,20439],[190,20454],[169,20470]], .085, 0x679557);
+  const base = 27.43, angle = .127;
+  const field = (u: number, v: number, y: number): Point =>
+    [99 + u*cos(angle) + v*sin(angle), y, 20368 - u*sin(angle) + v*cos(angle)];
+  for (const [u,v] of [[96,0],[0,99]]) k.beam(chalk, field(0,0,.14), field(u,v,.14), .15);
+  for (const x of [0,base]) for (const z of [0,base]) {
+    if (!x) k.box(0xbb8050, ...field(base/2,z,.11), base, .04, 2.4, 0, angle);
+    if (!z) k.box(0xbb8050, ...field(x,base/2,.11), 2.4, .04, base, 0, angle);
+    k.box(ivory, ...field(x,z,.18), .5, .1, .5, 0, angle);
+  }
+  k.drum(0xbb8050, ...field(13,13,.18), 2.74, .17);
 }
 
 function boardwalk(scene: T.Scene) {
@@ -285,10 +450,17 @@ function boardwalk(scene: T.Scene) {
     [1827,20332,20478],[1985,20314,20460],[2176,20301,20439],[2236,20296,20438],[2556,20276,20389],
   ];
   const k = new Kit(), vertices: number[] = [], uv: number[] = [], index: number[] = [];
+  waterfront(scene, k);
+  fairground(k);
+  // 80 ft, narrowing to 50 ft east of Coney Island Avenue. Sections are at
+  // constant easting, so correct for slope to get the width normal to the shore.
+  const halfWidth = (x: number) => x < 2176 ? 12.192 : 7.62;
   for (let i = 0; i < coast.length; i++) {
     const [x, z, water] = coast[i];
-    vertices.push(x, .19, z - 9, x, .19, z + 9, x, .078, z + 8, x, .078, water - 8, x, .076, water);
-    uv.push(x, -9, x, 9, x, 10, x, 11, x, 12);
+    const [ax,az] = coast[Math.max(0, i-1)], [bx,bz] = coast[Math.min(i+1, coast.length-1)];
+    const half = halfWidth(x) * Math.hypot(1, (bz-az)/(bx-ax));
+    vertices.push(x, .19, z - half, x, .19, z + half, x, .078, z + half - 1, x, .078, water - 8, x, .076, water);
+    uv.push(x, -half, x, half, x, 14, x, 15, x, 16);
     if (!i) continue;
     for (const j of [0, 2, 3]) {
       const n = (i - 1) * 5 + j;
@@ -297,7 +469,7 @@ function boardwalk(scene: T.Scene) {
     const [X, Z] = coast[i - 1], yaw = Math.atan2(Z - z, x - X);
     const count = Math.ceil((x - X) / 34);
     for (let j = 0; j < count; j++) {
-      const a = X + (x - X) * j / count, b = Z + (z - Z) * j / count + 7;
+      const a = X + (x - X) * j / count, b = Z + (z - Z) * j / count + halfWidth(a) - 2;
       k.box(iron, a, 2.5, b, .16, 5, .16);
       k.box(iron, a, 4.85, b, 2.2, .14, .17, 0, yaw);
       for (const s of sides) k.light(ivory, a + s * cos(yaw), 5.2, b - s * sin(yaw), .48, .68, .48);
@@ -314,8 +486,8 @@ function boardwalk(scene: T.Scene) {
     shader.vertexShader = 'varying vec2 vDeck;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvDeck=uv;');
     shader.fragmentShader = 'varying vec2 vDeck;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
       #include <color_fragment>
-      if (vDeck.y > 9.5) {
-        diffuseColor.rgb = mix(vec3(.84,.69,.44),vec3(.55,.42,.27),smoothstep(11.,12.,vDeck.y));
+      if (vDeck.y > 13.5) {
+        diffuseColor.rgb = mix(vec3(.84,.69,.44),vec3(.55,.42,.27),smoothstep(15.,16.,vDeck.y));
       } else {
         float plank = (vDeck.x + abs(vDeck.y)) * 3.5;
         float grain = fract(sin(floor(plank)*.912)*123.4);
@@ -343,9 +515,9 @@ function boardwalk(scene: T.Scene) {
 }
 
 function temple(parent: T.Group, exchange: boolean) {
-  const k = new Kit(), width = exchange ? 40 : 28, cols = exchange ? 6 : 8;
-  const base = exchange ? 8 : 3, top = exchange ? 25 : 14, rise = exchange ? 5.8 : 4;
-  const limestone = 0xe1d5bd, shadow = 0xb7ac98, bronze = 0x4f594f, depth = exchange ? 38 : 42;
+  const k = new Kit(), width = exchange ? 40 : 26.2, cols = exchange ? 6 : 8;
+  const base = exchange ? 8 : 3, top = exchange ? 23.85 : 12, rise = exchange ? 4.2 : 4.3;
+  const limestone = 0xe1d5bd, shadow = 0xb7ac98, bronze = 0x4f594f, depth = exchange ? 38 : 49;
   // Local z=0 is the mapped kerbside face of the portico. Retain the taller exchange annex.
   k.box(limestone, 0, top / 2, -5 - depth / 2, width - 1, top, depth);
   k.box(shadow, 0, base / 2, -(depth + 5) / 2, width, base, depth + 5);
@@ -354,7 +526,7 @@ function temple(parent: T.Group, exchange: boolean) {
     k.box(i % 2 ? 0xded3c2 : limestone, 0, .14 + i * .223, 1.9 - .34 * i, width - 1, .24, 5.7);
   }
   for (let i = 0; i < cols; i++) {
-    const x = (i / (cols - 1) - .5) * (width - 5), r = exchange ? 1.08 : .78;
+    const x = (i / (cols - 1) - .5) * (width - 5), r = exchange ? .84 : .78;
     k.box(chalk, x, base + .4, -1.4, r * 2.8, .7, r * 2.8);
     k.drum(limestone, x, base + .88, -1.4, r * 1.26, .42);
     k.drum(chalk, x, (top + base) / 2, -1.4, r, top - base - .58);
@@ -388,9 +560,15 @@ function temple(parent: T.Group, exchange: boolean) {
   k.gable(shadow, top + 2.6 + rise / 2, -depth / 2 - 2, width + .6, rise, depth + 6);
   for (const s of sides) k.beam(chalk, [s * (width / 2 + 1), top + 2.6, 1.5], [0, top + 2.6 + rise, 1.5], .76);
   if (exchange) {
+    // The temple front is much lower than the roof of the trading block behind it.
+    k.box(limestone, 0, 34, -27, 36, 20, 30);
+    k.box(shadow, 0, 44, -27, 36.6, 1.2, 30.6);
+    k.box(limestone, 0, 46, -27, 31, 3.1, 25);
+    for (const y of [32,36,40]) for (let i = -4; i <= 4; i++)
+      k.box(glass, i*3.7, y, -11.9, 2.2, 2.6, .28);
     // A low-relief allegorical group beneath the cornice.
     for (let i = -5; i <= 5; i++) {
-      const h = (5.4 - Math.abs(i)) * .66, x = i * 3;
+      const h = (5.4 - Math.abs(i)) * .56, x = i * 3;
       k.drum(chalk, x, top + 2.68 + h / 2, 1.17, .68, h);
       k.drum(ivory, x, top + 2.9 + h, 1.17, .44, .65);
       k.beam(chalk, [x - 1.3, top + 2.66 + h * .46, 1.17], [x + .44, top + 2.66 + h * .84, 1.17], .53);
@@ -401,8 +579,8 @@ function temple(parent: T.Group, exchange: boolean) {
     for (let j = 0; j < 9; j++) for (let i = 0; i < 6 - j % 2; i++)
       k.box(chalk, -10.25 + (i + j % 2 / 2) * 1.46, 21.92 - j * .65, .65, .28, .27, .07);
   } else {
-    k.drum(0x64796d, 0, 20.5, -26, 8.6, 2.1);
-    k.drum(0x658b80, 0, 22.5, -26, 8.8, 2.9, true);
+    k.drum(0x64796d, 0, 19, -28, 8.6, 2.1);
+    k.drum(0x658b80, 0, 21.2, -28, 8.8, 2.9, true);
     // Small bronze figure on the central plinth above the steps.
     k.box(shadow, 0, 2.4, 3.4, 3.1, 4.6, 2.55);
     k.drum(0x4f776b, 0, 6.13, 3.4, .7, 3);
@@ -453,22 +631,25 @@ function church(parent: T.Group) {
   k.drum(brown, 0, 44, 0, 6.9, 4);
   k.drum(0x8b5845, 0, 64.5, 0, 6.9, 38, true);
   for (let i = 0; i < 8; i++) k.beam(trim, [6.9 * cos(tau * i / 8), 45, 6.9 * sin(tau * i / 8)], [0, 83.5, 0], .32);
-  k.box(gold, 0, 84.5, 0, .3, 3.6, .3); k.box(gold, 0, 85, 0, 2, .3, .3);
+  k.box(gold, 0, 84.3, 0, .3, 2.7, .3); k.box(gold, 0, 84.7, 0, 2, .3, .3);
   k.mount(parent);
 }
 
 function district(scene: T.Scene) {
+  // Evacuation Day Plaza, w823201418, the pedestrian island north of Bowling Green.
+  paving(scene, [[-2381.1,5855.9],[-2355.8,5815.2],[-2352.8,5812.3],[-2351.1,5813.4],
+    [-2353,5837.3],[-2351,5870.8],[-2354.4,5855.1],[-2358.4,5848.8],[-2363.8,5846],[-2369.1,5846.5],[-2375.4,5850.4]], .17, 0xbfb5a5);
   // OSM w278053530 (40.707025,-74.011210), Broad Street edge, south of the tall annex.
-  temple(group(scene, -2153.5, 0, 5682, 1.12), true);
+  temple(group(scene, -2153.5, 0, 5682, 1.114), true);
   // OSM w109337830 (40.707327,-74.010248), Wall Street edge between Nassau and William.
   temple(group(scene, -2103.4, 0, 5648.8, -.636), false);
   // OSM w278039453 (40.708055,-74.012215). Align the tower with the Wall Street vista.
-  church(group(scene, -2227.5, 0, 5562.8, 1.01));
+  church(group(scene, -2227.4, 0, 5562.8, 1.025));
 }
 
 // A glazed concourse with two rows of curtain wall panes, a deep roof and a clerestory.
 function terminal(parent: T.Group, width: number, depth: number, manhattan: boolean) {
-  const k = new Kit(), steel = 0xa2b0b1, roof = 0x81959a, h = manhattan ? 19 : 15;
+  const k = new Kit(), steel = 0xa2b0b1, roof = 0x81959a, h = manhattan ? 14 : 13.7;
   k.box(iron, 0, .9, -depth / 2, width, 2, depth);
   k.box(glass, 0, h / 2, -depth / 2, width - .6, h - .35, depth - 1);
   for (const s of sides) {
@@ -488,6 +669,12 @@ function terminal(parent: T.Group, width: number, depth: number, manhattan: bool
   }
   k.box(roof, 0, h, -depth / 2, width + 4, 1.14, depth + 8);
   k.box(steel, 0, h + .7, -depth / 2, width + 5, .44, depth + 9);
+  // Whitehall's 75-foot entry hall rises above the lower roof facing the slips.
+  if (manhattan) {
+    k.box(glass, 0, 11.3, -depth, 40, 22.6, 16);
+    k.box(steel, 0, 22.61, -depth, 41, .5, 17);
+    for (let x = -20; x <= 20; x += 4) k.box(steel, x, 11.3, -depth-8, .26, 22.6, .36);
+  }
   for (let i = -1; i <= 1; i++) {
     const x = i * width * .29;
     k.box(glass, x, h + 2, -depth / 2, width * .22, 2.9, depth * .84);
@@ -578,8 +765,8 @@ function harbour(scene: T.Scene) {
   boroughHall(group(scene, -7633, 0, 12833, 2.11));
   // Whitehall, w38868195 (40.700996,-74.012969). Centre slip at n701654214 (40.700549,-74.013025).
   const whitehall = group(scene, -2317, 0, 6375, .14);
-  terminal(whitehall, 88, 80, true);
-  for (const s of [-1, 0, 1]) slip(group(whitehall, s * 32 - 2, 0, 9, s * .14), 60);
+  terminal(whitehall, 92, 87, true);
+  for (const s of [-1, 0, 1]) slip(group(whitehall, s * 32 - 4.5, 0, 4, s * .14), 60);
 }
 
 export function landmarks(scene: T.Scene) {
@@ -587,10 +774,11 @@ export function landmarks(scene: T.Scene) {
   district(scene);
   harbour(scene);
   parachute(group(scene, 93.1, 0, 20543.8));
+  thunderbolt(group(scene, 270.4, 0, 20410, .132));
   const train = coaster(group(scene, 656.3, 0, 20374.8, -.093));
   // Family coaster, OSM w631706787 (40.574847,-73.978662).
-  const small = coaster(group(scene, 578, 0, 20336.2, -.09), true);
-  const spin = wheel(group(scene, 535.9, 0, 20425.7, .14)), rides = midway(scene);
+  const small = coaster(group(scene, 576.6, 0, 20336.2, -.101), true);
+  const spin = wheel(group(scene, 535.9, 0, 20425.7, -.098)), rides = midway(scene);
   return {
     update(power: number, dt: number) {
       bulbs.color.setScalar(.68 + 3.2 * power);

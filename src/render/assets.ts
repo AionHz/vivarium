@@ -520,13 +520,13 @@ export function busGeometry():THREE.BufferGeometry {
   return litVehicle(p,lenses);
 }
 
-/** The Staten Island Ferry's double-ended orange boats (~94 m, Molinari class): origin at the waterline, ends along ±Z. */
+/** The Staten Island Ferry's double-ended orange boats (310 × 70 ft, Molinari class): origin at the waterline, ends along ±Z. */
 export function ferryGeometry():THREE.BufferGeometry {
   const p=new Batch(), lenses=new Set<THREE.BufferGeometry>();
-  const hull=new THREE.Shape().moveTo(0,-47).lineTo(-6.5,-41).lineTo(-10,-28).lineTo(-10,28).lineTo(-6.5,41).lineTo(0,47)
-    .lineTo(6.5,41).lineTo(10,28).lineTo(10,-28).lineTo(6.5,-41).closePath();
-  p.add(new THREE.ExtrudeGeometry(hull,{depth:4.2,bevelEnabled:false}).rotateX(-Math.PI/2),0xe8622a,0,-1.2,0);
-  p.box(0x3b3f44,0,3.05,0,20.2,.3,70);
+  const hull=new THREE.Shape().moveTo(0,-47.244).lineTo(-6.5,-41).lineTo(-10.668,-28).lineTo(-10.668,28).lineTo(-6.5,41).lineTo(0,47.244)
+    .lineTo(6.5,41).lineTo(10.668,28).lineTo(10.668,-28).lineTo(6.5,-41).closePath();
+  p.add(new THREE.ExtrudeGeometry(hull,{depth:7.216,bevelEnabled:false}).rotateX(-Math.PI/2),0xe8622a,0,-4.216,0);
+  p.box(0x3b3f44,0,3.05,0,21.336,.3,70);
   for(const [y,w,l] of [[4.6,18.6,66],[8,17,58],[11.1,14,44]] as const) {
     p.box(0xe8622a,0,y,0,w,3,l);
     p.box(0x3a4a55,0,y+.25,0,w+.06,1.1,l*.94);
