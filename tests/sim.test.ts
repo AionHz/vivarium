@@ -7,11 +7,12 @@ import { growthTick } from '../src/sim/growth.ts';
 import { DAY, minuteOfDay } from '../src/sim/calendar.ts';
 import { isOpen } from '../src/sim/brain.ts';
 import { rand } from '../src/sim/rng.ts';
-import { at, EXAMPLES, SCENARIOS } from '../src/scenarios.ts';
+import { at, SCENARIOS } from '../src/scenarios.ts';
 import { progressTick, sampleFriction } from '../src/sim/progress.ts';
 import { escalate } from '../src/sim/conflict.ts';
 import { careersDaily } from '../src/sim/careers.ts';
 import type { WorldState } from '../src/sim/types.ts';
+import { jobless } from './scenario-checks.ts';
 
 const N = 800; // small city keeps the suite fast; the generator and rules are the same
 const run = (w: WorldState, minutes: number) => { for (let i = 0; i < minutes; i++) step(w); };
@@ -66,41 +67,6 @@ test('a full day keeps invariants and people sleep at night', () => {
 test('the shipped scenario list is the untouched baseline', () => {
   assert.equal(SCENARIOS.length, 0);
 });
-
-// Each example must move the thing it is about, not just "change something" (any extra random draw does that).
-const jobless = (w: WorldState) => w.people.filter((p) => p.alive && p.age >= 18 && p.age < 65 && !p.job).length;
-const outside = (w: WorldState) => w.people.filter((p) => p.alive && !(p.mode === 'at' && (w.places[p.placeId].kind === 'house' || w.places[p.placeId].kind === 'apartment'))).length;
-const checks: Record<string, (w: WorldState, base: WorldState, before: WorldState) => void> = {
-  layoffs: (w, base) => assert.ok(jobless(w) >= jobless(base) + 5, `jobless ${jobless(w)} vs baseline ${jobless(base)} a day later`),
-  rumor: (w) => {
-    const tp = w.topics.find((t) => t.kind === 'rumor')!;
-    let aware = 0, att = 0;
-    for (const p of w.people) if (tp.aware[p.id]) { aware++; att += tp.att[p.id]; }
-    assert.ok(aware > 5 && att / aware < 0, `rumour reached ${aware}, mean attitude ${(att / Math.max(1, aware)).toFixed(2)}`);
-  },
-  newcomers: (w, _b, before) => assert.ok(w.people.length >= before.people.length + 60, `${before.people.length} → ${w.people.length} people`),
-  product: (w) => { const tp = w.topics.find((t) => t.kind === 'product')!; assert.ok(tp.aware.some((x) => x > 0), 'nobody heard of the product'); },
-  blizzard: () => {},
-};
-
-for (const [name, list] of Object.entries(EXAMPLES)) {
-  test(`example scenario "${name}" does what it says`, () => {
-    // Exercise the same small-town calibration as the default paired experiment.
-    const w = createWorld(13, name === 'layoffs' ? 1200 : N);
-    const base = fork(w);
-    let before = w;
-    for (const s of list) { while (w.t < s.at) { step(w); step(base); } before = fork(w); s.run(w); }
-    if (name === 'blizzard') {
-      // during the storm's daytime hours fewer people are out than on the same afternoon without it
-      run(w, 10 * 60); run(base, 10 * 60);
-      let a = 0, b = 0;
-      for (let i = 0; i < 6 * 60; i++) { step(w); step(base); if (i % 30 === 0) { a += outside(w); b += outside(base); } }
-      assert.ok(a < b * 0.85, `outside during blizzard ${a} vs ${b}`);
-    } else { const h = name === 'layoffs' ? DAY : 2 * DAY; run(w, h); run(base, h); }
-    for (const p of w.people) assert.ok(Number.isFinite(p.x + p.z + p.money + p.mood), `${name}: ${p.first} non-finite`);
-    checks[name](w, base, before);
-  });
-}
 
 test('placebo: one extra random draw diverges the run but moves no aggregate much', () => {
   const a = createWorld(17, N);
