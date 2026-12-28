@@ -26,5 +26,5 @@ export const SCENARIOS: Scenario[] = [
 - At that moment the app forks an untouched copy. The trend charts then show "with" (solid) against "without" (dashed); set `compare: false` to skip this.
 - One run is one sample: after the change, chance plays out differently in each copy. To measure an effect, use `node --experimental-strip-types scripts/experiment.ts <example> [seeds] [hours]`, which pairs runs over many seeds and reports the gap next to a placebo (one extra random draw).
 - Building blocks live in `src/sim/interventions.ts`: `startEvent`, `addProduct`, `addGroup`, `buildPlace`.
-- `SCENARIOS` ships empty: the default run is the baseline. A test (`tests/sim.test.ts`) checks this and runs every example.
+- `SCENARIOS` ships empty: the default run is the baseline. `tests/sim.test.ts` checks this; `tests/scenarios-*.test.ts` run every example, split so they run in parallel.
 - Every scenario should ask a question, and gimmicks get cut (owner rule). Write the question as a comment above it.
